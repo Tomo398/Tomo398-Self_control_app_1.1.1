@@ -3,6 +3,7 @@ from ui.day_view import (
     _task_progress_values,
     _tasks_at_least_25_percent_over_estimate,
     _tasks_at_least_25_percent_under_estimate,
+    _tasks_within_25_percent_of_estimate,
     _unfinished_tasks,
 )
 
@@ -61,3 +62,15 @@ def test_estimate_deviation_filters_use_inclusive_25_percent_threshold() -> None
 
     assert _tasks_at_least_25_percent_over_estimate(tasks) == [tasks[1]]
     assert _tasks_at_least_25_percent_under_estimate(tasks) == [tasks[3]]
+
+
+def test_tasks_within_25_percent_of_estimate_includes_boundaries() -> None:
+    tasks = [
+        {"id": 1, "total_minutes": 100, "actual_minutes": 74},
+        {"id": 2, "total_minutes": 100, "actual_minutes": 75},
+        {"id": 3, "total_minutes": 100, "actual_minutes": 100},
+        {"id": 4, "total_minutes": 100, "actual_minutes": 125},
+        {"id": 5, "total_minutes": 100, "actual_minutes": 126},
+    ]
+
+    assert _tasks_within_25_percent_of_estimate(tasks) == tasks[1:4]

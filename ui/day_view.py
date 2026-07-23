@@ -118,8 +118,6 @@ class DayView(QWidget):
         self.task_minutes_input = QLineEdit()
         self.task_scale_label_input = QComboBox()
         self.add_task_button = QPushButton("Aタスク追加")
-        self.task_total_update_input = QLineEdit()
-        self.update_task_total_button = QPushButton("A想定時間更新")
         self.completed_task_total_update_input = QLineEdit()
         self.update_completed_task_total_button = QPushButton("選択タスクの総時間を更新")
         self.task_start_update_input = QLineEdit()
@@ -202,7 +200,9 @@ class DayView(QWidget):
             "duration_only Cは時刻がないため予定一覧対象外です。"
         )
         self.schedule_overview_summary_label.setWordWrap(True)
-        self.completed_tasks_summary_label = QLabel("完了済みAタスクなし")
+        self.completed_tasks_summary_label = QLabel(
+            "想定時間±25%以内の完了済みAタスクなし"
+        )
         self.completed_tasks_summary_label.setWordWrap(True)
 
         self.events_table = self._create_table(["ID", "種別", "タイトル", "開始", "終了", "メモ"])
@@ -275,7 +275,6 @@ class DayView(QWidget):
             self.copy_selected_candidate_to_task_form
         )
         self.add_task_button.clicked.connect(self.add_a_task)
-        self.update_task_total_button.clicked.connect(self.update_selected_task_total)
         self.update_completed_task_total_button.clicked.connect(
             self.update_selected_completed_task_total
         )
@@ -490,7 +489,9 @@ class DayView(QWidget):
             duration_only_routines,
             int(capacity_summary["floating_c_minutes"]),
         )
-        self._set_completed_tasks(completed_tasks)
+        self._set_completed_tasks(
+            _tasks_within_25_percent_of_estimate(completed_tasks)
+        )
         self._set_delete_tasks(active_tasks)
         self._set_routine_rules(routine_rules)
         self._set_schedule_exceptions(all_exceptions)
@@ -665,16 +666,6 @@ class DayView(QWidget):
         )
         self.refresh()
         self.status_label.setText(status_message)
-
-    def update_selected_task_total(self) -> None:
-        a_task_id = self._selected_row_id(self.tasks_table)
-        new_total_minutes_text = self.task_total_update_input.text().strip()
-
-        self._update_task_total(
-            a_task_id=a_task_id,
-            new_total_minutes_text=new_total_minutes_text,
-            input_widget=self.task_total_update_input,
-        )
 
     def update_selected_completed_task_total(self) -> None:
         a_task_id = self._selected_row_id(self.completed_tasks_table)
@@ -1183,7 +1174,7 @@ class DayView(QWidget):
         return group
 
     def _wrap_completed_tasks_table(self) -> QGroupBox:
-        group = QGroupBox("完了済みAタスク")
+        group = QGroupBox("想定時間±25%以内の完了済みAタスク")
         layout = QVBoxLayout(group)
         layout.addWidget(self.completed_tasks_summary_label)
         layout.addWidget(self.completed_tasks_table)
@@ -1250,16 +1241,13 @@ class DayView(QWidget):
         form.addRow(self.add_task_button)
         return group
 
-    def _build_update_task_total_form(self) -> QGroupBox:
-        group = QGroupBox("A想定時間・日付更新")
+    def _build_update_task_dates_form(self) -> QGroupBox:
+        group = QGroupBox("Aタスク日付更新")
         form = QFormLayout(group)
 
-        self.task_total_update_input.setPlaceholderText("例: 1800")
         self.task_start_update_input.setPlaceholderText("YYYY-MM-DD")
         self.task_deadline_update_input.setPlaceholderText("YYYY-MM-DD")
 
-        form.addRow("新しい想定総時間(分)", self.task_total_update_input)
-        form.addRow(self.update_task_total_button)
         form.addRow("新しい開始日", self.task_start_update_input)
         form.addRow("新しい締切日", self.task_deadline_update_input)
         form.addRow(self.update_task_deadline_button)
@@ -1464,7 +1452,7 @@ class DayView(QWidget):
                     "今日のAタスク",
                 self.tasks_table,
                 ),
-                self._build_update_task_total_form(),
+                self._build_update_task_dates_form(),
                 self._wrap_table("今日のA割当結果", self.allocations_table),
                 self._wrap_table(
                     "今日のB予定・fixed_time C",
@@ -1566,7 +1554,9 @@ class DayView(QWidget):
         self.capacity_summary_label.clear()
         self.exception_summary_label.setText("例外日なし")
         self.delete_exception_button.setEnabled(False)
-        self.completed_tasks_summary_label.setText("完了済みAタスクなし")
+        self.completed_tasks_summary_label.setText(
+            "想定時間±25%以内の完了済みAタスクなし"
+        )
         self.expired_tasks_summary_label.setText("期限超過Aタスクなし")
         self.result_expired_tasks_summary_label.setText(
             "想定時間を25%以上下回ったAタスクなし"
@@ -1746,7 +1736,9 @@ class DayView(QWidget):
 
         self._set_rows(self.completed_tasks_table, rows)
         self.completed_tasks_summary_label.setText(
-            f"完了済みAタスク: {len(rows)}件" if rows else "完了済みAタスクなし"
+            f"想定時間±25%以内の完了済みAタスク: {len(rows)}件"
+            if rows
+            else "想定時間±25%以内の完了済みAタスクなし"
         )
 
     def _set_delete_tasks(self, tasks: list[dict]) -> None:
@@ -2853,6 +2845,17 @@ def _tasks_at_least_25_percent_under_estimate(tasks: list[dict]) -> list[dict]:
         if int(task.get("total_minutes", 0)) > 0
         and int(task.get("actual_minutes", 0)) * 4
         <= int(task["total_minutes"]) * 3
+    ]
+
+
+def _tasks_within_25_percent_of_estimate(tasks: list[dict]) -> list[dict]:
+    return [
+        task
+        for task in tasks
+        if int(task.get("total_minutes", 0)) > 0
+        and int(task["total_minutes"]) * 3
+        <= int(task.get("actual_minutes", 0)) * 4
+        <= int(task["total_minutes"]) * 5
     ]
 
 
