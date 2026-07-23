@@ -100,7 +100,12 @@ def list_a_tasks(db_path: Path = DEFAULT_DB_PATH) -> list[dict]:
             """
             SELECT
               id, title, start_date, deadline_date, total_minutes,
-              remaining_minutes, task_scale_label, status, created_at
+              remaining_minutes, task_scale_label, status, created_at,
+              (
+                SELECT COALESCE(SUM(daily_logs.actual_minutes), 0)
+                FROM daily_logs
+                WHERE daily_logs.a_task_id = a_tasks.id
+              ) AS actual_minutes
             FROM a_tasks
             WHERE status = 'active'
             ORDER BY deadline_date ASC, id ASC
@@ -121,10 +126,14 @@ def list_completed_a_tasks(db_path: Path = DEFAULT_DB_PATH) -> list[dict]:
             """
             SELECT
               id, title, start_date, deadline_date, total_minutes,
-              remaining_minutes, task_scale_label, status, created_at
+              remaining_minutes, task_scale_label, status, created_at,
+              (
+                SELECT COALESCE(SUM(daily_logs.actual_minutes), 0)
+                FROM daily_logs
+                WHERE daily_logs.a_task_id = a_tasks.id
+              ) AS actual_minutes
             FROM a_tasks
             WHERE status = 'completed'
-               OR remaining_minutes = 0
             ORDER BY deadline_date DESC, id DESC
             """
         ).fetchall()
@@ -148,11 +157,15 @@ def list_expired_active_a_tasks(
             """
             SELECT
               id, title, start_date, deadline_date, total_minutes,
-              remaining_minutes, task_scale_label, status, created_at
+              remaining_minutes, task_scale_label, status, created_at,
+              (
+                SELECT COALESCE(SUM(daily_logs.actual_minutes), 0)
+                FROM daily_logs
+                WHERE daily_logs.a_task_id = a_tasks.id
+              ) AS actual_minutes
             FROM a_tasks
             WHERE status = 'active'
               AND deadline_date < ?
-              AND remaining_minutes > 0
             ORDER BY deadline_date ASC, id ASC
             """,
             (target_date,),
@@ -1078,11 +1091,11 @@ def _normalize_task_scale_label(task_scale_label: str) -> str:
 
 
 def _status_after_remaining_update(current_status: str, remaining_minutes: int) -> str:
-    if remaining_minutes == 0:
-        return "completed"
     if current_status == "incomplete":
         return "incomplete"
-    return "active"
+    if current_status == "completed" and remaining_minutes > 0:
+        return "active"
+    return current_status
 
 
 def _parse_hhmm(value: str | None) -> time | None:

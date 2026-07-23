@@ -234,11 +234,11 @@ def test_update_a_task_total_minutes_clamps_remaining_to_zero(tmp_path) -> None:
     remaining = update_a_task_total_minutes(task_id, 100, db_path=db_path)
 
     assert remaining == 0
-    assert list_a_tasks(db_path=db_path) == []
-    [task] = list_completed_a_tasks(db_path=db_path)
+    [task] = list_a_tasks(db_path=db_path)
     assert task["total_minutes"] == 100
     assert task["remaining_minutes"] == 0
-    assert task["status"] == "completed"
+    assert task["status"] == "active"
+    assert list_completed_a_tasks(db_path=db_path) == []
 
 
 def test_update_a_task_deadline_date_updates_existing_task(tmp_path) -> None:
@@ -336,7 +336,7 @@ def test_update_a_task_dates_updates_start_and_deadline(tmp_path) -> None:
     assert task["deadline_date"] == "2026-05-20"
 
 
-def test_recompute_remaining_minutes_marks_task_completed_when_logs_reach_total(tmp_path) -> None:
+def test_recompute_remaining_minutes_keeps_task_active_when_logs_reach_total(tmp_path) -> None:
     db_path = tmp_path / "app.db"
     init_db(db_path=db_path)
     task_id = insert_a_task(
@@ -356,11 +356,12 @@ def test_recompute_remaining_minutes_marks_task_completed_when_logs_reach_total(
     remaining = recompute_remaining_minutes(task_id, db_path=db_path)
 
     assert remaining == 0
-    assert list_a_tasks(db_path=db_path) == []
-    [completed_task] = list_completed_a_tasks(db_path=db_path)
-    assert completed_task["id"] == task_id
-    assert completed_task["remaining_minutes"] == 0
-    assert completed_task["status"] == "completed"
+    [active_task] = list_a_tasks(db_path=db_path)
+    assert active_task["id"] == task_id
+    assert active_task["remaining_minutes"] == 0
+    assert active_task["status"] == "active"
+    assert active_task["actual_minutes"] == 90
+    assert list_completed_a_tasks(db_path=db_path) == []
 
 
 def test_update_a_task_total_minutes_validates_input(tmp_path) -> None:
@@ -477,7 +478,10 @@ def test_list_expired_active_a_tasks_returns_only_active_expired_tasks(tmp_path)
 
     expired_tasks = list_expired_active_a_tasks("2026-04-20", db_path=db_path)
 
-    assert [task["id"] for task in expired_tasks] == [expired_id]
+    assert [task["id"] for task in expired_tasks] == [
+        satisfied_expired_id,
+        expired_id,
+    ]
     assert today_deadline_id in [task["id"] for task in list_a_tasks(db_path=db_path)]
 
 

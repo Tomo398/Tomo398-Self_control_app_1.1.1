@@ -1,4 +1,10 @@
-from ui.day_view import _split_expired_tasks_for_results
+from ui.day_view import (
+    _split_expired_tasks_for_results,
+    _task_progress_values,
+    _tasks_at_least_25_percent_over_estimate,
+    _tasks_at_least_25_percent_under_estimate,
+    _unfinished_tasks,
+)
 
 
 def test_split_expired_tasks_moves_week_old_tasks_to_results() -> None:
@@ -22,3 +28,36 @@ def test_split_expired_tasks_moves_week_old_tasks_to_results() -> None:
 
     assert recent_tasks == [recent_task]
     assert result_tasks == [result_task]
+
+
+def test_task_progress_values_keeps_actual_minutes_above_total() -> None:
+    progress = _task_progress_values(
+        {
+            "total_minutes": 50,
+            "remaining_minutes": 0,
+            "actual_minutes": 100,
+        }
+    )
+
+    assert progress == (100, 50, 200.0, 100)
+
+
+def test_active_task_remains_available_when_estimated_time_is_reached() -> None:
+    task = {
+        "status": "active",
+        "remaining_minutes": 0,
+    }
+
+    assert _unfinished_tasks([task]) == [task]
+
+
+def test_estimate_deviation_filters_use_inclusive_25_percent_threshold() -> None:
+    tasks = [
+        {"id": 1, "total_minutes": 100, "actual_minutes": 124},
+        {"id": 2, "total_minutes": 100, "actual_minutes": 125},
+        {"id": 3, "total_minutes": 100, "actual_minutes": 76},
+        {"id": 4, "total_minutes": 100, "actual_minutes": 75},
+    ]
+
+    assert _tasks_at_least_25_percent_over_estimate(tasks) == [tasks[1]]
+    assert _tasks_at_least_25_percent_under_estimate(tasks) == [tasks[3]]

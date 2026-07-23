@@ -120,6 +120,8 @@ class DayView(QWidget):
         self.add_task_button = QPushButton("Aタスク追加")
         self.task_total_update_input = QLineEdit()
         self.update_task_total_button = QPushButton("A想定時間更新")
+        self.completed_task_total_update_input = QLineEdit()
+        self.update_completed_task_total_button = QPushButton("選択タスクの総時間を更新")
         self.task_start_update_input = QLineEdit()
         self.task_deadline_update_input = QLineEdit()
         self.update_task_deadline_button = QPushButton("A日付更新")
@@ -179,8 +181,14 @@ class DayView(QWidget):
         self.capacity_summary_label.setWordWrap(True)
         self.expired_tasks_summary_label = QLabel()
         self.expired_tasks_summary_label.setWordWrap(True)
-        self.result_expired_tasks_summary_label = QLabel("期限超過Aタスクなし")
+        self.result_expired_tasks_summary_label = QLabel(
+            "想定時間を25%以上下回ったAタスクなし"
+        )
         self.result_expired_tasks_summary_label.setWordWrap(True)
+        self.result_overrun_tasks_summary_label = QLabel(
+            "想定時間を25%以上超過したAタスクなし"
+        )
+        self.result_overrun_tasks_summary_label.setWordWrap(True)
         self.missing_logs_summary_label = QLabel()
         self.missing_logs_summary_label.setWordWrap(True)
         self.duration_only_summary_label = QLabel()
@@ -218,6 +226,9 @@ class DayView(QWidget):
         )
         self.result_expired_tasks_table = self._create_table(
             ["タスク名", "締切", "総時間", "残り時間", "進捗"]
+        )
+        self.result_overrun_tasks_table = self._create_table(
+            ["タスク名", "締切", "総時間", "実績時間", "進捗"]
         )
         self.missing_logs_table = self._create_table(["日付", "Aタスク名", "予定分数"])
         self.duration_only_table = self._create_table(["ID", "タイトル", "所要時間(分)", "メモ"])
@@ -265,6 +276,9 @@ class DayView(QWidget):
         )
         self.add_task_button.clicked.connect(self.add_a_task)
         self.update_task_total_button.clicked.connect(self.update_selected_task_total)
+        self.update_completed_task_total_button.clicked.connect(
+            self.update_selected_completed_task_total
+        )
         self.update_task_deadline_button.clicked.connect(
             self.update_selected_task_deadline
         )
@@ -346,6 +360,7 @@ class DayView(QWidget):
     def _build_results_tab(self) -> QWidget:
         return self._build_scroll_tab(
             [
+                self._wrap_result_overrun_tasks_table(),
                 self._wrap_result_expired_tasks_table(),
                 self._wrap_completed_tasks_table(),
             ]
@@ -425,6 +440,12 @@ class DayView(QWidget):
                 list_expired_active_a_tasks(self.target_date),
                 self.target_date,
             )
+            result_expired_tasks = _tasks_at_least_25_percent_under_estimate(
+                result_expired_tasks
+            )
+            result_overrun_tasks = _tasks_at_least_25_percent_over_estimate(
+                active_tasks + completed_tasks
+            )
             tasks = [] if exceptions_today else _unfinished_tasks(
                 _tasks_available_on_date(unfinished_active_tasks, self.target_date)
             )
@@ -462,6 +483,7 @@ class DayView(QWidget):
         self._set_missing_logs(missing_logs)
         self._set_daily_logs(daily_logs)
         self._set_expired_tasks(expired_tasks)
+        self._set_result_overrun_tasks(result_overrun_tasks)
         self._set_result_expired_tasks(result_expired_tasks)
         self._set_capacity_summary(capacity_summary)
         self._set_duration_only_routines(
@@ -486,7 +508,8 @@ class DayView(QWidget):
             f"割当 {len(allocations)}件 / 入力済みログ {len(daily_logs)}件 / "
             f"未入力ログ {len(missing_logs)}件 / "
             f"期限超過A {len(expired_tasks)}件 / "
-            f"実績期限超過A {len(result_expired_tasks)}件{capacity_status}"
+            f"想定時間25%以上超過A {len(result_overrun_tasks)}件 / "
+            f"想定時間25%以上下回りA {len(result_expired_tasks)}件{capacity_status}"
         )
 
     def _apply_target_date_from_input(self) -> str | None:
@@ -647,6 +670,29 @@ class DayView(QWidget):
         a_task_id = self._selected_row_id(self.tasks_table)
         new_total_minutes_text = self.task_total_update_input.text().strip()
 
+        self._update_task_total(
+            a_task_id=a_task_id,
+            new_total_minutes_text=new_total_minutes_text,
+            input_widget=self.task_total_update_input,
+        )
+
+    def update_selected_completed_task_total(self) -> None:
+        a_task_id = self._selected_row_id(self.completed_tasks_table)
+        new_total_minutes_text = self.completed_task_total_update_input.text().strip()
+
+        self._update_task_total(
+            a_task_id=a_task_id,
+            new_total_minutes_text=new_total_minutes_text,
+            input_widget=self.completed_task_total_update_input,
+        )
+
+    def _update_task_total(
+        self,
+        a_task_id: int | None,
+        new_total_minutes_text: str,
+        input_widget: QLineEdit,
+    ) -> None:
+
         error = self._validate_task_total_update_input(
             a_task_id,
             new_total_minutes_text,
@@ -665,7 +711,7 @@ class DayView(QWidget):
             self.status_label.setText(f"A想定時間の更新に失敗しました: {exc}")
             return
 
-        self.task_total_update_input.clear()
+        input_widget.clear()
         self.refresh()
         self.status_label.setText(
             f"A想定時間を更新しました。残り時間: {remaining_minutes}分"
@@ -1141,13 +1187,28 @@ class DayView(QWidget):
         layout = QVBoxLayout(group)
         layout.addWidget(self.completed_tasks_summary_label)
         layout.addWidget(self.completed_tasks_table)
+        update_form = QFormLayout()
+        self.completed_task_total_update_input.setPlaceholderText("例: 50")
+        update_form.addRow(
+            "新しい想定総時間(分)",
+            self.completed_task_total_update_input,
+        )
+        update_form.addRow(self.update_completed_task_total_button)
+        layout.addLayout(update_form)
         return group
 
     def _wrap_result_expired_tasks_table(self) -> QGroupBox:
-        group = QGroupBox("期限超過Aタスク一覧")
+        group = QGroupBox("想定時間を25%以上下回ったAタスク")
         layout = QVBoxLayout(group)
         layout.addWidget(self.result_expired_tasks_summary_label)
         layout.addWidget(self.result_expired_tasks_table)
+        return group
+
+    def _wrap_result_overrun_tasks_table(self) -> QGroupBox:
+        group = QGroupBox("想定時間を25%以上超過したAタスク")
+        layout = QVBoxLayout(group)
+        layout.addWidget(self.result_overrun_tasks_summary_label)
+        layout.addWidget(self.result_overrun_tasks_table)
         return group
 
     def _build_add_candidate_form(self) -> QGroupBox:
@@ -1333,6 +1394,7 @@ class DayView(QWidget):
         self.expired_tasks_table.setMinimumHeight(90)
         self.expired_tasks_table.setMaximumHeight(110)
         self.result_expired_tasks_table.setMinimumHeight(150)
+        self.result_overrun_tasks_table.setMinimumHeight(150)
         self.missing_logs_table.setMinimumHeight(90)
         self.missing_logs_table.setMaximumHeight(110)
         self.duration_only_table.setMinimumHeight(120)
@@ -1506,7 +1568,12 @@ class DayView(QWidget):
         self.delete_exception_button.setEnabled(False)
         self.completed_tasks_summary_label.setText("完了済みAタスクなし")
         self.expired_tasks_summary_label.setText("期限超過Aタスクなし")
-        self.result_expired_tasks_summary_label.setText("期限超過Aタスクなし")
+        self.result_expired_tasks_summary_label.setText(
+            "想定時間を25%以上下回ったAタスクなし"
+        )
+        self.result_overrun_tasks_summary_label.setText(
+            "想定時間を25%以上超過したAタスクなし"
+        )
         self.mark_expired_task_completed_button.setEnabled(False)
         self.mark_expired_task_incomplete_button.setEnabled(False)
         self.missing_logs_summary_label.setText("未入力ログなし")
@@ -1525,6 +1592,7 @@ class DayView(QWidget):
             self.exceptions_table,
             self.expired_tasks_table,
             self.result_expired_tasks_table,
+            self.result_overrun_tasks_table,
             self.missing_logs_table,
             self.daily_logs_table,
             self.duration_only_table,
@@ -1807,9 +1875,36 @@ class DayView(QWidget):
 
         self._set_rows(self.result_expired_tasks_table, rows)
         self.result_expired_tasks_summary_label.setText(
-            f"期限超過Aタスク: {len(rows)}件"
+            f"想定時間を25%以上下回ったAタスク: {len(rows)}件"
             if rows
-            else "期限超過Aタスクなし"
+            else "想定時間を25%以上下回ったAタスクなし"
+        )
+
+    def _set_result_overrun_tasks(self, tasks: list[dict]) -> None:
+        rows = []
+
+        for task in tasks:
+            (
+                completed_minutes,
+                total_minutes,
+                display_percent,
+                _bar_percent,
+            ) = _task_progress_values(task)
+            rows.append(
+                [
+                    str(task["title"]),
+                    str(task["deadline_date"]),
+                    str(total_minutes),
+                    str(completed_minutes),
+                    f"{completed_minutes} / {total_minutes}分（{display_percent:.1f}%）",
+                ]
+            )
+
+        self._set_rows(self.result_overrun_tasks_table, rows)
+        self.result_overrun_tasks_summary_label.setText(
+            f"想定時間を25%以上超過したAタスク: {len(rows)}件"
+            if rows
+            else "想定時間を25%以上超過したAタスクなし"
         )
 
     def _set_missing_logs(self, missing_logs: list[dict]) -> None:
@@ -2709,11 +2804,14 @@ def _task_progress_values(task: dict) -> tuple[int, int, float, int]:
     if total_minutes <= 0:
         return (0, 0, 0.0, 0)
 
-    completed_minutes = max(total_minutes - remaining_minutes, 0)
-    progress = (total_minutes - remaining_minutes) / total_minutes * 100
-    progress = max(0.0, min(progress, 100.0))
+    completed_minutes = max(
+        int(task.get("actual_minutes", total_minutes - remaining_minutes)),
+        0,
+    )
+    progress = completed_minutes / total_minutes * 100
+    progress = max(0.0, progress)
     display_percent = int(progress * 10 + 0.5) / 10
-    bar_percent = int(progress)
+    bar_percent = min(int(progress), 100)
     return (completed_minutes, total_minutes, display_percent, bar_percent)
 
 
@@ -2735,7 +2833,26 @@ def _unfinished_tasks(tasks: list[dict]) -> list[dict]:
         task
         for task in tasks
         if str(task.get("status", "active")) == "active"
-        and int(task.get("remaining_minutes", 0)) > 0
+    ]
+
+
+def _tasks_at_least_25_percent_over_estimate(tasks: list[dict]) -> list[dict]:
+    return [
+        task
+        for task in tasks
+        if int(task.get("total_minutes", 0)) > 0
+        and int(task.get("actual_minutes", 0)) * 4
+        >= int(task["total_minutes"]) * 5
+    ]
+
+
+def _tasks_at_least_25_percent_under_estimate(tasks: list[dict]) -> list[dict]:
+    return [
+        task
+        for task in tasks
+        if int(task.get("total_minutes", 0)) > 0
+        and int(task.get("actual_minutes", 0)) * 4
+        <= int(task["total_minutes"]) * 3
     ]
 
 
