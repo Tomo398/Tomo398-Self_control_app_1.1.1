@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import re
 from datetime import date, datetime, time
 from pathlib import Path
 
@@ -112,6 +113,111 @@ def list_a_tasks(db_path: Path = DEFAULT_DB_PATH) -> list[dict]:
             """
         ).fetchall()
         return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def insert_task_stage(
+    a_task_id: int,
+    title: str,
+    start_date: str,
+    end_date: str,
+    note: str = "",
+    color: str = "#3B82F6",
+    db_path: Path = DEFAULT_DB_PATH,
+) -> int:
+    """Add a broad work stage inside an A task's date range."""
+    normalized_title, normalized_start, normalized_end, normalized_color = (
+        _normalize_task_stage_values(title, start_date, end_date, color)
+    )
+    conn = connect(db_path)
+    try:
+        _validate_stage_task_range(conn, a_task_id, normalized_start, normalized_end)
+        cur = conn.execute(
+            """
+            INSERT INTO task_stages (
+              a_task_id, title, start_date, end_date, note, color
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (a_task_id, normalized_title, normalized_start, normalized_end,
+             note.strip(), normalized_color),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def list_task_stages(
+    a_task_id: int | None = None,
+    db_path: Path = DEFAULT_DB_PATH,
+) -> list[dict]:
+    conn = connect(db_path)
+    try:
+        params: tuple[int, ...] = ()
+        where = ""
+        if a_task_id is not None:
+            where = "WHERE task_stages.a_task_id = ?"
+            params = (a_task_id,)
+        rows = conn.execute(
+            f"""
+            SELECT
+              task_stages.id, task_stages.a_task_id, task_stages.title,
+              task_stages.start_date, task_stages.end_date,
+              task_stages.note, task_stages.color,
+              a_tasks.title AS task_title
+            FROM task_stages
+            JOIN a_tasks ON a_tasks.id = task_stages.a_task_id
+            {where}
+            ORDER BY task_stages.start_date ASC, task_stages.id ASC
+            """,
+            params,
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def update_task_stage(
+    stage_id: int,
+    a_task_id: int,
+    title: str,
+    start_date: str,
+    end_date: str,
+    note: str = "",
+    color: str = "#3B82F6",
+    db_path: Path = DEFAULT_DB_PATH,
+) -> None:
+    normalized_title, normalized_start, normalized_end, normalized_color = (
+        _normalize_task_stage_values(title, start_date, end_date, color)
+    )
+    conn = connect(db_path)
+    try:
+        _validate_stage_task_range(conn, a_task_id, normalized_start, normalized_end)
+        cur = conn.execute(
+            """
+            UPDATE task_stages
+            SET a_task_id = ?, title = ?, start_date = ?, end_date = ?,
+                note = ?, color = ?
+            WHERE id = ?
+            """,
+            (a_task_id, normalized_title, normalized_start, normalized_end,
+             note.strip(), normalized_color, stage_id),
+        )
+        if cur.rowcount == 0:
+            raise ValueError(f"task_stage_id not found: {stage_id}")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def delete_task_stage(stage_id: int, db_path: Path = DEFAULT_DB_PATH) -> None:
+    conn = connect(db_path)
+    try:
+        cur = conn.execute("DELETE FROM task_stages WHERE id = ?", (stage_id,))
+        if cur.rowcount == 0:
+            raise ValueError(f"task_stage_id not found: {stage_id}")
+        conn.commit()
     finally:
         conn.close()
 
@@ -1081,6 +1187,41 @@ def _normalize_exception_date_range(
     if start > end:
         raise ValueError("start_date must be on or before end_date")
     return start.isoformat(), end.isoformat()
+
+
+def _normalize_task_stage_values(
+    title: str,
+    start_date: str,
+    end_date: str,
+    color: str,
+) -> tuple[str, str, str, str]:
+    normalized_title = title.strip()
+    if not normalized_title:
+        raise ValueError("title is required")
+    start = date.fromisoformat(start_date)
+    end = date.fromisoformat(end_date)
+    if start > end:
+        raise ValueError("start_date must be on or before end_date")
+    normalized_color = color.strip().upper()
+    if re.fullmatch(r"#[0-9A-F]{6}", normalized_color) is None:
+        raise ValueError("color must be #RRGGBB")
+    return normalized_title, start.isoformat(), end.isoformat(), normalized_color
+
+
+def _validate_stage_task_range(
+    conn: sqlite3.Connection,
+    a_task_id: int,
+    start_date: str,
+    end_date: str,
+) -> None:
+    task = conn.execute(
+        "SELECT start_date, deadline_date FROM a_tasks WHERE id = ?",
+        (a_task_id,),
+    ).fetchone()
+    if task is None:
+        raise ValueError(f"a_task_id not found: {a_task_id}")
+    if start_date < str(task["start_date"]) or end_date > str(task["deadline_date"]):
+        raise ValueError("stage dates must be inside the A task date range")
 
 
 def _normalize_task_scale_label(task_scale_label: str) -> str:

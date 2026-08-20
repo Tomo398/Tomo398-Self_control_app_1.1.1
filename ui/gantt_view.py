@@ -1,0 +1,592 @@
+from __future__ import annotations
+
+import calendar
+from datetime import date, timedelta
+
+from PySide6.QtCore import QDate, Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDateEdit,
+    QFrame,
+    QFormLayout,
+    QGroupBox,
+    QHeaderView,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QSizePolicy,
+    QTableWidget,
+    QTableWidgetItem,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from data.db import (
+    delete_task_stage,
+    insert_task_stage,
+    list_a_tasks,
+    list_task_stages,
+    update_task_stage,
+)
+
+
+SCALE_BY_LABEL = {"月": "monthly", "年": "yearly"}
+TASK_COLORS = [
+    ("#2563EB", "#60A5FA"),
+    ("#059669", "#34D399"),
+    ("#D97706", "#FBBF24"),
+    ("#7C3AED", "#A78BFA"),
+    ("#DC2626", "#F87171"),
+    ("#0891B2", "#22D3EE"),
+    ("#C026D3", "#E879F9"),
+    ("#4D7C0F", "#A3E635"),
+]
+
+
+def period_bounds(scale: str, anchor: date) -> tuple[date, date]:
+    if scale == "monthly":
+        start = anchor.replace(day=1)
+        return start, anchor.replace(day=calendar.monthrange(anchor.year, anchor.month)[1])
+    if scale == "yearly":
+        start = anchor.replace(month=1, day=1)
+        return start, anchor.replace(month=12, day=31)
+    raise ValueError(f"unsupported Gantt scale: {scale}")
+
+
+def timeline_slots(scale: str, anchor: date) -> list[tuple[date, date, str]]:
+    start, end = period_bounds(scale, anchor)
+    if scale == "yearly":
+        return [
+            (
+                date(anchor.year, month, 1),
+                date(anchor.year, month, calendar.monthrange(anchor.year, month)[1]),
+                f"{month}月",
+            )
+            for month in range(1, 13)
+        ]
+    return []
+
+
+def task_scales_for_view(scale: str) -> set[str]:
+    if scale == "monthly":
+        return {"weekly", "monthly"}
+    if scale == "yearly":
+        return {"yearly"}
+    raise ValueError(f"unsupported Gantt scale: {scale}")
+
+
+def task_color(task_id: int, child: bool = False) -> str:
+    """Return a stable parent/child color pair for an A task."""
+    pair = TASK_COLORS[(int(task_id) - 1) % len(TASK_COLORS)]
+    return pair[1 if child else 0]
+
+
+class GanttView(QWidget):
+    """Calendar-style Gantt chart for weekly, monthly and yearly A tasks."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.selected_stage_id: int | None = None
+        self.tasks: list[dict] = []
+        self.stages: list[dict] = []
+        self.stage_id_by_row: dict[int, int] = {}
+
+        self.scale_input = QComboBox()
+        self.scale_input.addItems(["月", "年"])
+        self.anchor_input = QDateEdit(QDate.currentDate())
+        self.anchor_input.setCalendarPopup(True)
+        self.anchor_input.setDisplayFormat("yyyy-MM-dd")
+        self.previous_button = QPushButton("◀ 前へ")
+        self.today_button = QPushButton("今日")
+        self.next_button = QPushButton("次へ ▶")
+        self.refresh_button = QPushButton("更新")
+        self.period_label = QLabel()
+
+        self.month_calendar = QTableWidget()
+        self.month_calendar.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.month_calendar.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.month_calendar.verticalHeader().setVisible(False)
+        self.month_calendar.verticalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.month_calendar.horizontalHeader().setVisible(True)
+        self.month_calendar.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.month_calendar.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.month_calendar.setStyleSheet(
+            "QTableWidget { background: white; gridline-color: #CBD5E1; }"
+            "QTableWidget::item { background: white; }"
+            "QHeaderView::section { background: white; color: #0F172A; "
+            "border: 1px solid #CBD5E1; font-weight: 700; }"
+        )
+
+        self.table = QTableWidget()
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setAlternatingRowColors(False)
+        self.table.verticalHeader().setVisible(False)
+
+        self.task_input = QComboBox()
+        self.stage_title_input = QLineEdit()
+        self.stage_start_input = self._date_edit()
+        self.stage_end_input = self._date_edit()
+        self.stage_note_input = QLineEdit()
+        self.add_button = QPushButton("工程を追加")
+        self.update_button = QPushButton("選択工程を更新")
+        self.delete_button = QPushButton("選択工程を削除")
+        self.clear_button = QPushButton("入力をクリア")
+        self.update_button.setEnabled(False)
+        self.delete_button.setEnabled(False)
+        self.message_label = QLabel()
+        self.message_label.setWordWrap(True)
+
+        self._build_layout()
+        self._connect_signals()
+        self.refresh()
+
+    def _date_edit(self) -> QDateEdit:
+        editor = QDateEdit(QDate.currentDate())
+        editor.setCalendarPopup(True)
+        editor.setDisplayFormat("yyyy-MM-dd")
+        return editor
+
+    def _build_layout(self) -> None:
+        root = QVBoxLayout(self)
+        controls = QHBoxLayout()
+        controls.addWidget(QLabel("表示単位:"))
+        controls.addWidget(self.scale_input)
+        controls.addWidget(self.previous_button)
+        controls.addWidget(self.today_button)
+        controls.addWidget(self.next_button)
+        controls.addWidget(QLabel("基準日:"))
+        controls.addWidget(self.anchor_input)
+        controls.addWidget(self.refresh_button)
+        controls.addStretch()
+        controls.addWidget(self.period_label)
+        root.addLayout(controls)
+
+        self.hint_label = QLabel()
+        self.hint_label.setStyleSheet("color: #475569; padding: 2px 0 6px 0;")
+        root.addWidget(self.hint_label)
+        root.addWidget(self.month_calendar, 1)
+        root.addWidget(self.table, 1)
+
+        editor_group = QGroupBox("業務工程の追加・編集")
+        editor_layout = QVBoxLayout(editor_group)
+        form = QFormLayout()
+        form.addRow("対象タスク", self.task_input)
+        form.addRow("工程名", self.stage_title_input)
+        dates = QHBoxLayout()
+        dates.addWidget(self.stage_start_input)
+        dates.addWidget(QLabel("～"))
+        dates.addWidget(self.stage_end_input)
+        form.addRow("期間", dates)
+        form.addRow("メモ", self.stage_note_input)
+        editor_layout.addLayout(form)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.add_button)
+        buttons.addWidget(self.update_button)
+        buttons.addWidget(self.delete_button)
+        buttons.addWidget(self.clear_button)
+        buttons.addStretch()
+        editor_layout.addLayout(buttons)
+        editor_layout.addWidget(self.message_label)
+        editor_group.setMaximumHeight(190)
+        root.addWidget(editor_group)
+
+    def _connect_signals(self) -> None:
+        self.scale_input.currentTextChanged.connect(self.refresh)
+        self.anchor_input.dateChanged.connect(self.refresh)
+        self.previous_button.clicked.connect(lambda: self._move_period(-1))
+        self.next_button.clicked.connect(lambda: self._move_period(1))
+        self.today_button.clicked.connect(lambda: self.anchor_input.setDate(QDate.currentDate()))
+        self.refresh_button.clicked.connect(self.refresh)
+        self.table.itemSelectionChanged.connect(self._load_selected_stage)
+        self.task_input.currentIndexChanged.connect(self._apply_task_dates)
+        self.add_button.clicked.connect(self._add_stage)
+        self.update_button.clicked.connect(self._update_stage)
+        self.delete_button.clicked.connect(self._delete_stage)
+        self.clear_button.clicked.connect(self._clear_editor)
+
+    def _scale(self) -> str:
+        return SCALE_BY_LABEL[self.scale_input.currentText()]
+
+    def _anchor(self) -> date:
+        value = self.anchor_input.date()
+        return date(value.year(), value.month(), value.day())
+
+    def _move_period(self, direction: int) -> None:
+        current = self._anchor()
+        scale = self._scale()
+        if scale == "monthly":
+            month_index = current.year * 12 + current.month - 1 + direction
+            year, month_zero = divmod(month_index, 12)
+            moved = date(year, month_zero + 1, 1)
+        else:
+            moved = date(current.year + direction, 1, 1)
+        self.anchor_input.setDate(QDate(moved.year, moved.month, moved.day))
+
+    def refresh(self, *_args) -> None:
+        scale = self._scale()
+        anchor = self._anchor()
+        view_start, view_end = period_bounds(scale, anchor)
+        all_tasks = list_a_tasks()
+        accepted_scales = task_scales_for_view(scale)
+        self.tasks = [
+            task for task in all_tasks if task["task_scale_label"] in accepted_scales
+        ]
+        task_ids = {int(task["id"]) for task in self.tasks}
+        self.stages = [
+            stage for stage in list_task_stages() if int(stage["a_task_id"]) in task_ids
+        ]
+        visible_stage_ids = {int(stage["id"]) for stage in self.stages}
+        if self.selected_stage_id not in visible_stage_ids:
+            self.selected_stage_id = None
+            self.stage_title_input.clear()
+            self.stage_note_input.clear()
+            self.update_button.setEnabled(False)
+            self.delete_button.setEnabled(False)
+        self._refill_task_input()
+        self._apply_task_dates()
+        if scale == "monthly":
+            self.month_calendar.show()
+            self.table.hide()
+            self._render_month_calendar(view_start, view_end)
+            self.hint_label.setText(
+                "週単位・月単位タスクを日付マス内のバーで表示します。"
+                "色付きの子工程をクリックすると下のフォームで編集できます。"
+            )
+        else:
+            self.month_calendar.hide()
+            self.table.show()
+            self._render_year_table(view_start, view_end)
+            self.hint_label.setText(
+                "年単位タスクだけを、1月から12月の横長ガントチャートで表示します。"
+            )
+        self.period_label.setText(
+            f"{view_start.isoformat()} ～ {view_end.isoformat()} / "
+            f"{len(self.tasks)}タスク"
+        )
+
+    def _refill_task_input(self) -> None:
+        selected_id = self.task_input.currentData()
+        self.task_input.blockSignals(True)
+        self.task_input.clear()
+        for task in self.tasks:
+            self.task_input.addItem(
+                f'{task["title"]}  ({task["start_date"]} ～ {task["deadline_date"]})',
+                int(task["id"]),
+            )
+        if selected_id is not None:
+            index = self.task_input.findData(selected_id)
+            if index >= 0:
+                self.task_input.setCurrentIndex(index)
+        self.task_input.blockSignals(False)
+        enabled = self.task_input.count() > 0
+        self.add_button.setEnabled(enabled)
+        if not enabled:
+            self.message_label.setText("この表示単位のAタスクがありません。先にAタスクを登録してください。")
+
+    def _render_month_calendar(self, view_start: date, view_end: date) -> None:
+        weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(
+            self._anchor().year, self._anchor().month
+        )
+        visible_tasks = [
+            task for task in self.tasks
+            if task["start_date"] <= view_end.isoformat()
+            and task["deadline_date"] >= view_start.isoformat()
+        ]
+        visible_ids = {int(task["id"]) for task in visible_tasks}
+        stages_by_task: dict[int, list[dict]] = {}
+        for stage in self.stages:
+            task_id = int(stage["a_task_id"])
+            if task_id in visible_ids:
+                stages_by_task.setdefault(task_id, []).append(stage)
+        self.month_calendar.clear()
+        self.month_calendar.setColumnCount(7)
+        self.month_calendar.setRowCount(len(weeks))
+        self.month_calendar.setHorizontalHeaderLabels(
+            ["月", "火", "水", "木", "金", "土", "日"]
+        )
+        self.month_calendar.horizontalHeader().setStretchLastSection(True)
+        for column in range(7):
+            self.month_calendar.horizontalHeader().setSectionResizeMode(
+                column, QHeaderView.ResizeMode.Stretch
+            )
+
+        today = date.today()
+        for row, week in enumerate(weeks):
+            for column, current in enumerate(week):
+                cell = QFrame()
+                cell.setFrameShape(QFrame.Shape.NoFrame)
+                cell.setStyleSheet("background: white;")
+                layout = QVBoxLayout(cell)
+                layout.setContentsMargins(3, 2, 3, 2)
+                layout.setSpacing(1)
+                day_label = QLabel(str(current.day))
+                day_style = "font-weight: 700; color: #0F172A;"
+                if current.month != self._anchor().month:
+                    day_style = "font-weight: 600; color: #94A3B8;"
+                elif current == today:
+                    day_style += (
+                        " color: #B45309; border: 2px solid #F59E0B; "
+                        "border-radius: 8px; padding: 1px;"
+                    )
+                day_label.setStyleSheet(day_style)
+                layout.addWidget(day_label)
+
+                if current.month == self._anchor().month:
+                    for task in visible_tasks:
+                        task_start = date.fromisoformat(task["start_date"])
+                        task_end = date.fromisoformat(task["deadline_date"])
+                        task_id = int(task["id"])
+                        base_color = task_color(task_id)
+                        if task_start <= current <= task_end:
+                            layout.addWidget(
+                                self._calendar_bar(
+                                    current,
+                                    task_start,
+                                    task_end,
+                                    str(task["title"]),
+                                    base_color,
+                                    None,
+                                    f'{task["title"]}\n{task["start_date"]} ～ {task["deadline_date"]}',
+                                    bold=True,
+                                )
+                            )
+                        else:
+                            layout.addWidget(self._calendar_spacer())
+                        for stage in stages_by_task.get(task_id, []):
+                            stage_start = date.fromisoformat(stage["start_date"])
+                            stage_end = date.fromisoformat(stage["end_date"])
+                            if stage_start <= current <= stage_end:
+                                layout.addWidget(
+                                    self._calendar_bar(
+                                        current,
+                                        stage_start,
+                                        stage_end,
+                                        str(stage["title"]),
+                                        task_color(task_id, child=True),
+                                        int(stage["id"]),
+                                        f'{task["title"]} ＞ {stage["title"]}\n'
+                                        f'{stage["start_date"]} ～ {stage["end_date"]}\n'
+                                        f'{stage["note"]}',
+                                    )
+                                )
+                            else:
+                                layout.addWidget(self._calendar_spacer())
+                layout.addStretch()
+                self.month_calendar.setCellWidget(row, column, cell)
+
+    def _calendar_bar(
+        self,
+        current: date,
+        range_start: date,
+        range_end: date,
+        title: str,
+        color: str,
+        stage_id: int | None,
+        tooltip: str,
+        bold: bool = False,
+    ) -> QToolButton:
+        bar = QToolButton()
+        show_title = current == range_start or current.weekday() == 0 or current.day == 1
+        bar.setText(("■ " if bold else "") + title if show_title else " ")
+        bar.setToolTip(tooltip)
+        bar.setFixedHeight(18)
+        bar.setMinimumWidth(20)
+        bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        left_radius = 7 if current == range_start or current.weekday() == 0 else 1
+        right_radius = 7 if current == range_end or current.weekday() == 6 else 1
+        weight = "700" if bold else "500"
+        bar.setStyleSheet(
+            f"QToolButton {{ background: {color}; color: white; border: none; "
+            f"border-top-left-radius: {left_radius}px; border-bottom-left-radius: {left_radius}px; "
+            f"border-top-right-radius: {right_radius}px; border-bottom-right-radius: {right_radius}px; "
+            f"font-weight: {weight}; font-size: 9px; text-align: left; padding: 0 3px; }}"
+            f"QToolButton:hover {{ border: 2px solid #0F172A; }}"
+        )
+        if stage_id is not None:
+            bar.clicked.connect(lambda _checked=False, value=stage_id: self._select_stage(value))
+        return bar
+
+    @staticmethod
+    def _calendar_spacer() -> QWidget:
+        spacer = QWidget()
+        spacer.setFixedHeight(18)
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        return spacer
+
+    def _render_year_table(self, view_start: date, view_end: date) -> None:
+        slots = timeline_slots(self._scale(), self._anchor())
+        visible_tasks = [
+            task for task in self.tasks
+            if task["start_date"] <= view_end.isoformat()
+            and task["deadline_date"] >= view_start.isoformat()
+        ]
+        rows: list[tuple[str, dict]] = []
+        for task in visible_tasks:
+            rows.append(("task", task))
+            rows.extend(
+                ("stage", stage)
+                for stage in self.stages
+                if int(stage["a_task_id"]) == int(task["id"])
+            )
+
+        self.table.clear()
+        self.table.setRowCount(len(rows))
+        self.table.setColumnCount(2 + len(slots))
+        self.table.setHorizontalHeaderLabels(
+            ["タスク / 業務工程", "期間"] + [slot[2] for slot in slots]
+        )
+        self.stage_id_by_row.clear()
+        today = date.today()
+        for row, (kind, record) in enumerate(rows):
+            is_task = kind == "task"
+            name = str(record["title"])
+            title_item = QTableWidgetItem(("▼ " if is_task else "    └ ") + name)
+            if is_task:
+                base_color = task_color(int(record["id"]))
+                title_item.setBackground(QColor(base_color).lighter(185))
+                font = title_item.font()
+                font.setBold(True)
+                title_item.setFont(font)
+                start_text, end_text = record["start_date"], record["deadline_date"]
+                bar_color = QColor(base_color)
+            else:
+                self.stage_id_by_row[row] = int(record["id"])
+                start_text, end_text = record["start_date"], record["end_date"]
+                bar_color = QColor(task_color(int(record["a_task_id"]), child=True))
+                title_item.setToolTip(str(record.get("note", "")))
+            self.table.setItem(row, 0, title_item)
+            self.table.setItem(row, 1, QTableWidgetItem(f"{start_text}\n～ {end_text}"))
+            range_start = date.fromisoformat(start_text)
+            range_end = date.fromisoformat(end_text)
+            for offset, (slot_start, slot_end, _label) in enumerate(slots, start=2):
+                item = QTableWidgetItem()
+                if slot_start <= today <= slot_end:
+                    item.setBackground(QColor("#FEF3C7"))
+                elif slot_start.weekday() >= 5 and self._scale() != "yearly":
+                    item.setBackground(QColor("#F8FAFC"))
+                if range_start <= slot_end and range_end >= slot_start:
+                    item.setBackground(bar_color)
+                    if slot_start <= range_start <= slot_end:
+                        item.setText("◆" if is_task else name)
+                        item.setForeground(QColor("white"))
+                        item.setToolTip(f"{name}\n{start_text} ～ {end_text}")
+                self.table.setItem(row, offset, item)
+
+        self.table.setColumnWidth(0, 220)
+        self.table.setColumnWidth(1, 145)
+        timeline_width = 78
+        for column in range(2, self.table.columnCount()):
+            self.table.setColumnWidth(column, timeline_width)
+        for row in range(self.table.rowCount()):
+            self.table.setRowHeight(row, 38)
+
+    def _task_by_id(self, task_id: int | None) -> dict | None:
+        return next((task for task in self.tasks if int(task["id"]) == task_id), None)
+
+    def _apply_task_dates(self, *_args) -> None:
+        task = self._task_by_id(self.task_input.currentData())
+        if task is None or self.selected_stage_id is not None:
+            return
+        self.stage_start_input.setDate(QDate.fromString(task["start_date"], "yyyy-MM-dd"))
+        self.stage_end_input.setDate(QDate.fromString(task["deadline_date"], "yyyy-MM-dd"))
+
+    def _load_selected_stage(self) -> None:
+        row = self.table.currentRow()
+        stage_id = self.stage_id_by_row.get(row)
+        if stage_id is None:
+            return
+        self._select_stage(stage_id)
+
+    def _select_stage(self, stage_id: int) -> None:
+        stage = next(stage for stage in self.stages if int(stage["id"]) == stage_id)
+        self.selected_stage_id = stage_id
+        self.task_input.setCurrentIndex(self.task_input.findData(int(stage["a_task_id"])))
+        self.stage_title_input.setText(str(stage["title"]))
+        self.stage_start_input.setDate(QDate.fromString(stage["start_date"], "yyyy-MM-dd"))
+        self.stage_end_input.setDate(QDate.fromString(stage["end_date"], "yyyy-MM-dd"))
+        self.stage_note_input.setText(str(stage["note"]))
+        self.update_button.setEnabled(True)
+        self.delete_button.setEnabled(True)
+        self.message_label.setText(f'「{stage["title"]}」を編集中です。')
+
+    def _form_values(self) -> tuple[int, str, str, str, str, str]:
+        task_id = self.task_input.currentData()
+        if task_id is None:
+            raise ValueError("対象タスクを選択してください")
+        base_color = task_color(int(task_id))
+        return (
+            int(task_id),
+            self.stage_title_input.text(),
+            self.stage_start_input.date().toString("yyyy-MM-dd"),
+            self.stage_end_input.date().toString("yyyy-MM-dd"),
+            self.stage_note_input.text(),
+            base_color,
+        )
+
+    def _add_stage(self) -> None:
+        try:
+            insert_task_stage(*self._form_values())
+        except (ValueError, TypeError) as exc:
+            QMessageBox.warning(self, "工程を追加できません", self._friendly_error(exc))
+            return
+        self._clear_editor()
+        self.refresh()
+        self.message_label.setText("業務工程を追加しました。")
+
+    def _update_stage(self) -> None:
+        if self.selected_stage_id is None:
+            return
+        try:
+            update_task_stage(self.selected_stage_id, *self._form_values())
+        except (ValueError, TypeError) as exc:
+            QMessageBox.warning(self, "工程を更新できません", self._friendly_error(exc))
+            return
+        self._clear_editor()
+        self.refresh()
+        self.message_label.setText("業務工程を更新しました。")
+
+    def _delete_stage(self) -> None:
+        if self.selected_stage_id is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "工程の削除",
+            "選択した業務工程を削除しますか？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        delete_task_stage(self.selected_stage_id)
+        self._clear_editor()
+        self.refresh()
+        self.message_label.setText("業務工程を削除しました。")
+
+    def _clear_editor(self) -> None:
+        self.selected_stage_id = None
+        self.stage_title_input.clear()
+        self.stage_note_input.clear()
+        self.update_button.setEnabled(False)
+        self.delete_button.setEnabled(False)
+        self.table.clearSelection()
+        self._apply_task_dates()
+        self.message_label.clear()
+
+    @staticmethod
+    def _friendly_error(exc: Exception) -> str:
+        messages = {
+            "title is required": "工程名を入力してください。",
+            "start_date must be on or before end_date": "開始日は終了日以前にしてください。",
+            "stage dates must be inside the A task date range": "工程期間は対象タスクの開始日から期限内にしてください。",
+        }
+        return messages.get(str(exc), str(exc))

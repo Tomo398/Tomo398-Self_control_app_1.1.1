@@ -1,11 +1,34 @@
 from ui.day_view import (
     _split_expired_tasks_for_results,
+    _tasks_for_day,
+    _task_total_minutes_for_input,
     _task_progress_values,
     _tasks_at_least_25_percent_over_estimate,
     _tasks_at_least_25_percent_under_estimate,
     _tasks_within_25_percent_of_estimate,
     _unfinished_tasks,
 )
+
+
+def test_yearly_task_input_does_not_require_minutes() -> None:
+    assert _task_total_minutes_for_input("yearly", "") == 0
+    assert _task_total_minutes_for_input("monthly", "120") == 120
+
+
+def test_exception_day_skips_allocation_but_keeps_manual_log_input() -> None:
+    task = {
+        "id": 1,
+        "status": "active",
+        "deadline_date": "2026-08-31",
+        "remaining_minutes": 120,
+    }
+
+    allocation_tasks, loggable_tasks = _tasks_for_day(
+        [task], "2026-08-20", is_exception_day=True
+    )
+
+    assert allocation_tasks == []
+    assert loggable_tasks == [task]
 
 
 def test_split_expired_tasks_moves_week_old_tasks_to_results() -> None:

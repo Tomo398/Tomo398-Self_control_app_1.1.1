@@ -55,6 +55,20 @@ CREATE TABLE IF NOT EXISTS a_tasks (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Aタスクを大まかな業務工程に分割してガントチャートへ表示する
+CREATE TABLE IF NOT EXISTS task_stages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  a_task_id INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '#3B82F6',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (a_task_id) REFERENCES a_tasks(id) ON DELETE CASCADE,
+  CHECK(start_date <= end_date)
+);
+
 -- Aタスク候補メモ（正式なAタスク化前の控え）
 CREATE TABLE IF NOT EXISTS a_task_candidates (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -88,5 +102,7 @@ CREATE INDEX IF NOT EXISTS idx_events_type  ON events(type);
 CREATE INDEX IF NOT EXISTS idx_routine_events_mode ON routine_events(mode);
 CREATE INDEX IF NOT EXISTS idx_tasks_deadline ON a_tasks(deadline_date);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON a_tasks(status);
+CREATE INDEX IF NOT EXISTS idx_task_stages_task_dates
+  ON task_stages(a_task_id, start_date, end_date);
 CREATE INDEX IF NOT EXISTS idx_task_candidates_converted ON a_task_candidates(is_converted, created_at);
 CREATE INDEX IF NOT EXISTS idx_logs_date ON daily_logs(log_date);

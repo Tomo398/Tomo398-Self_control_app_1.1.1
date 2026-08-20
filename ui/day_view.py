@@ -275,6 +275,9 @@ class DayView(QWidget):
             self.copy_selected_candidate_to_task_form
         )
         self.add_task_button.clicked.connect(self.add_a_task)
+        self.task_scale_label_input.currentIndexChanged.connect(
+            self._update_task_minutes_input
+        )
         self.update_completed_task_total_button.clicked.connect(
             self.update_selected_completed_task_total
         )
@@ -316,6 +319,7 @@ class DayView(QWidget):
         self.save_check_times_button.clicked.connect(self.save_check_reminder_settings)
         self._update_routine_mode_inputs()
         self._update_routine_repeat_hint()
+        self._update_task_minutes_input()
         self.refresh()
         self.reminder_timer = QTimer(self)
         self.reminder_timer.setInterval(60_000)
@@ -445,8 +449,10 @@ class DayView(QWidget):
             result_overrun_tasks = _tasks_at_least_25_percent_over_estimate(
                 active_tasks + completed_tasks
             )
-            tasks = [] if exceptions_today else _unfinished_tasks(
-                _tasks_available_on_date(unfinished_active_tasks, self.target_date)
+            tasks, loggable_tasks = _tasks_for_day(
+                unfinished_active_tasks,
+                self.target_date,
+                is_exception_day=bool(exceptions_today),
             )
             tasks_with_targets = attach_daily_targets_to_tasks(
                 tasks,
@@ -498,7 +504,7 @@ class DayView(QWidget):
         self._set_candidates(candidates)
         self._set_tasks(tasks_with_targets)
         self._set_allocations(allocations)
-        self._set_log_task_options(tasks)
+        self._set_log_task_options(loggable_tasks)
         self._set_reminder_targets(scheduled_events, allocations)
         self.refresh_schedule_overview(set_status=False)
         capacity_status = " / 過密警告" if capacity_summary["is_over_capacity"] else ""
@@ -630,13 +636,16 @@ class DayView(QWidget):
             start_date,
             deadline_date,
             total_minutes_text,
+            task_scale_label,
         )
         if error:
             self.status_label.setText(error)
             return
 
         try:
-            total_minutes = int(total_minutes_text)
+            total_minutes = _task_total_minutes_for_input(
+                task_scale_label, total_minutes_text
+            )
             insert_a_task(
                 title=title,
                 start_date=start_date,
@@ -1240,6 +1249,15 @@ class DayView(QWidget):
         form.addRow("必要時間(分)", self.task_minutes_input)
         form.addRow(self.add_task_button)
         return group
+
+    def _update_task_minutes_input(self, *_args) -> None:
+        is_yearly = self.task_scale_label_input.currentData() == "yearly"
+        self.task_minutes_input.setEnabled(not is_yearly)
+        if is_yearly:
+            self.task_minutes_input.clear()
+            self.task_minutes_input.setPlaceholderText("年単位タスクでは入力不要")
+        else:
+            self.task_minutes_input.setPlaceholderText("例: 120")
 
     def _build_update_task_dates_form(self) -> QGroupBox:
         group = QGroupBox("Aタスク日付更新")
@@ -2292,6 +2310,7 @@ class DayView(QWidget):
         start_date: str,
         deadline_date: str,
         total_minutes_text: str,
+        task_scale_label: str | None = None,
     ) -> str | None:
         if not title:
             return "タイトルを入力してください。"
@@ -2299,7 +2318,8 @@ class DayView(QWidget):
             return "開始日を入力してください。"
         if not deadline_date:
             return "締切日を入力してください。"
-        if not total_minutes_text:
+        is_yearly = task_scale_label == "yearly"
+        if not is_yearly and not total_minutes_text:
             return "必要時間を入力してください。"
 
         try:
@@ -2315,13 +2335,14 @@ class DayView(QWidget):
         if parsed_start > parsed_deadline:
             return "開始日は締切日以前にしてください。"
 
-        try:
-            total_minutes = int(total_minutes_text)
-        except ValueError:
-            return "必要時間は整数で入力してください。"
+        if not is_yearly:
+            try:
+                total_minutes = int(total_minutes_text)
+            except ValueError:
+                return "必要時間は整数で入力してください。"
 
-        if total_minutes <= 0:
-            return "必要時間は1分以上で入力してください。"
+            if total_minutes <= 0:
+                return "必要時間は1分以上で入力してください。"
 
         return None
 
@@ -2812,12 +2833,29 @@ def _task_scale_label(task: dict) -> str:
     return TASK_SCALE_LABELS.get(label, TASK_SCALE_LABELS["other"])
 
 
+def _task_total_minutes_for_input(task_scale_label: str, minutes_text: str) -> int:
+    """Yearly tasks are milestones/items and do not carry a minute estimate."""
+    return 0 if task_scale_label == "yearly" else int(minutes_text)
+
+
 def _tasks_available_on_date(tasks: list[dict], target_date: str) -> list[dict]:
     return [
         task
         for task in tasks
         if str(task["deadline_date"]) >= target_date
     ]
+
+
+def _tasks_for_day(
+    tasks: list[dict],
+    target_date: str,
+    *,
+    is_exception_day: bool,
+) -> tuple[list[dict], list[dict]]:
+    """Separate automatic-allocation tasks from manually loggable tasks."""
+    loggable_tasks = _unfinished_tasks(_tasks_available_on_date(tasks, target_date))
+    allocation_tasks = [] if is_exception_day else loggable_tasks
+    return allocation_tasks, loggable_tasks
 
 
 def _unfinished_tasks(tasks: list[dict]) -> list[dict]:
