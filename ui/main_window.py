@@ -1,6 +1,14 @@
 from __future__ import annotations
 
-from PySide6.QtWidgets import QMainWindow, QTabWidget
+from PySide6.QtGui import QAction, QCloseEvent
+from PySide6.QtWidgets import (
+    QApplication,
+    QMainWindow,
+    QMenu,
+    QStyle,
+    QSystemTrayIcon,
+    QTabWidget,
+)
 
 from ui.day_view import DayView
 from ui.gantt_view import GanttView
@@ -19,6 +27,71 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self._refresh_current_tab)
         self.setCentralWidget(self.tabs)
 
+        self._quitting = False
+        self._hide_notice_shown = False
+        icon = QApplication.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        self.setWindowIcon(icon)
+        self.tray_icon = QSystemTrayIcon(icon, self)
+        self.tray_icon.setToolTip("Selfcontrol Planner")
+
+        tray_menu = QMenu(self)
+        show_action = QAction("画面を開く", self)
+        show_action.triggered.connect(self.show_from_tray)
+        quit_action = QAction("終了", self)
+        quit_action.triggered.connect(self.quit_application)
+        tray_menu.addAction(show_action)
+        tray_menu.addSeparator()
+        tray_menu.addAction(quit_action)
+        self.tray_icon.setContextMenu(tray_menu)
+        self.tray_icon.activated.connect(self._on_tray_activated)
+        self.tray_icon.messageClicked.connect(self.show_from_tray)
+        self.day_view.reminder_triggered.connect(self.show_windows_notification)
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray_icon.show()
+
     def _refresh_current_tab(self, index: int) -> None:
         if self.tabs.widget(index) is self.gantt_view:
             self.gantt_view.refresh()
+
+    def show_windows_notification(self, message: str) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray_icon.showMessage(
+            "Selfcontrol Planner",
+            message,
+            QSystemTrayIcon.MessageIcon.Information,
+            10_000,
+        )
+
+    def show_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def quit_application(self) -> None:
+        self._quitting = True
+        self.tray_icon.hide()
+        QApplication.instance().quit()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self._quitting or not QSystemTrayIcon.isSystemTrayAvailable():
+            super().closeEvent(event)
+            return
+
+        event.ignore()
+        self.hide()
+        if not self._hide_notice_shown:
+            self._hide_notice_shown = True
+            self.tray_icon.showMessage(
+                "Selfcontrol Planner",
+                "リマインド通知のため、通知領域で動作を続けます。終了はトレイメニューから選べます。",
+                QSystemTrayIcon.MessageIcon.Information,
+                5_000,
+            )
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self.show_from_tray()

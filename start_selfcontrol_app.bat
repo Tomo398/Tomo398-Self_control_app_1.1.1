@@ -23,22 +23,7 @@ if not exist ".venv\Scripts\activate.bat" (
     exit /b 1
 )
 
-call ".venv\Scripts\activate.bat"
-if errorlevel 1 (
-    echo Failed to activate .venv.
-    pause
-    popd
-    exit /b 1
-)
-
-python app.py
-if errorlevel 1 (
-    echo.
-    echo The application exited with an error.
-    pause
-    popd
-    exit /b 1
-)
+start "" ".venv\Scripts\pythonw.exe" "app.py"
 
 popd
 exit /b 0

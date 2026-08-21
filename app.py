@@ -11,6 +11,7 @@ from ui.main_window import MainWindow
 def main() -> int:
     init_db()
     app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
     window = MainWindow()
     window.show()
     return app.exec()

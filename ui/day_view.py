@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSpinBox,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -64,14 +65,18 @@ from data.db import (
     update_a_task_status,
     upsert_daily_log,
 )
+from ui.progress_plot import ProgressPlot
 
 
 EVERYDAY_WEEKDAYS = "0,1,2,3,4,5,6"
 WEEKDAY_LABELS = ["月", "火", "水", "木", "金", "土", "日"]
 MORNING_CHECK_TIME_KEY = "morning_check_time"
 NIGHT_LOG_TIME_KEY = "night_log_time"
+B_EVENT_REMINDER_MINUTES_KEY = "b_event_reminder_minutes"
 DEFAULT_MORNING_CHECK_TIME = "08:00"
 DEFAULT_NIGHT_LOG_TIME = "23:00"
+DEFAULT_B_EVENT_REMINDER_MINUTES = 10
+MAX_B_EVENT_REMINDER_MINUTES = 1440
 EXPIRED_TASK_RESULTS_AFTER_DAYS = 7
 TASK_SCALE_LABELS = {
     "weekly": "週単位",
@@ -82,6 +87,8 @@ TASK_SCALE_LABELS = {
 
 
 class DayView(QWidget):
+    reminder_triggered = Signal(str)
+
     def __init__(self, target_date: str | None = None) -> None:
         super().__init__()
         self.target_date = target_date or date.today().isoformat()
@@ -174,7 +181,13 @@ class DayView(QWidget):
         self.reminder_summary_label.setText("現在のリマインド対象: 0件")
         self.morning_check_time_input = QLineEdit()
         self.night_log_time_input = QLineEdit()
-        self.save_check_times_button = QPushButton("確認時刻を保存")
+        self.b_event_reminder_minutes_input = QSpinBox()
+        self.b_event_reminder_minutes_input.setRange(
+            1,
+            MAX_B_EVENT_REMINDER_MINUTES,
+        )
+        self.b_event_reminder_minutes_input.setSuffix(" 分前")
+        self.save_check_times_button = QPushButton("通知設定を保存")
         self.capacity_summary_label = QLabel()
         self.capacity_summary_label.setWordWrap(True)
         self.expired_tasks_summary_label = QLabel()
@@ -204,6 +217,7 @@ class DayView(QWidget):
             "想定時間±25%以内の完了済みAタスクなし"
         )
         self.completed_tasks_summary_label.setWordWrap(True)
+        self.progress_plot = ProgressPlot()
 
         self.events_table = self._create_table(["ID", "種別", "タイトル", "開始", "終了", "メモ"])
         self.schedule_overview_table = self._create_table(
@@ -322,7 +336,8 @@ class DayView(QWidget):
         self._update_task_minutes_input()
         self.refresh()
         self.reminder_timer = QTimer(self)
-        self.reminder_timer.setInterval(60_000)
+        # 60秒間隔だと起動した秒によって対象の1分間を飛び越すため、30秒ごとに確認する。
+        self.reminder_timer.setInterval(30_000)
         self.reminder_timer.timeout.connect(self.check_reminders)
         self.reminder_timer.start()
 
@@ -363,11 +378,24 @@ class DayView(QWidget):
     def _build_results_tab(self) -> QWidget:
         return self._build_scroll_tab(
             [
+                self._wrap_progress_plot(),
                 self._wrap_result_overrun_tasks_table(),
                 self._wrap_result_expired_tasks_table(),
                 self._wrap_completed_tasks_table(),
             ]
         )
+
+    def _wrap_progress_plot(self) -> QGroupBox:
+        group = QGroupBox("Aタスクの想定時間に対する実績進捗分布")
+        layout = QVBoxLayout(group)
+        description = QLabel(
+            "各点はAタスクです。10%幅の進捗帯ごとに縦方向へ積み上げています。"
+            "点にカーソルを合わせると、対象期間とタスク名を確認できます。"
+        )
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        layout.addWidget(self.progress_plot)
+        return group
 
     def _build_settings_tab(self) -> QWidget:
         return self._build_scroll_tab(
@@ -449,6 +477,7 @@ class DayView(QWidget):
             result_overrun_tasks = _tasks_at_least_25_percent_over_estimate(
                 active_tasks + completed_tasks
             )
+            progress_plot_tasks = active_tasks + completed_tasks
             tasks, loggable_tasks = _tasks_for_day(
                 unfinished_active_tasks,
                 self.target_date,
@@ -489,6 +518,7 @@ class DayView(QWidget):
         self._set_daily_logs(daily_logs)
         self._set_expired_tasks(expired_tasks)
         self._set_result_overrun_tasks(result_overrun_tasks)
+        self.progress_plot.set_tasks(progress_plot_tasks)
         self._set_result_expired_tasks(result_expired_tasks)
         self._set_capacity_summary(capacity_summary)
         self._set_duration_only_routines(
@@ -1105,7 +1135,20 @@ class DayView(QWidget):
             self.notified_check_reminder_keys.add(key)
             messages.append(message)
 
-        for target in self.reminder_targets:
+        try:
+            reminder_targets = self._load_reminder_targets_for_date(current_date)
+            # 翌日未明のB予定は「n分前」が前日に入ることがある。
+            next_date = (
+                date.fromisoformat(current_date) + timedelta(days=1)
+            ).isoformat()
+            reminder_targets.extend(
+                self._load_reminder_targets_for_date(next_date)
+            )
+        except Exception as exc:
+            self.status_label.setText(f"リマインドの読み込みに失敗しました: {exc}")
+            reminder_targets = []
+
+        for target in reminder_targets:
             if target["start_minute"] != current_minute:
                 continue
             if target["key"] in self.notified_reminder_keys:
@@ -1115,11 +1158,14 @@ class DayView(QWidget):
             messages.append(target["message"])
 
         if messages:
-            self.status_label.setText("リマインド: " + " / ".join(messages))
+            message = " / ".join(messages)
+            self.status_label.setText("リマインド: " + message)
+            self.reminder_triggered.emit(message)
 
     def save_check_reminder_settings(self) -> None:
         morning_time = _normalize_hhmm(self.morning_check_time_input.text())
         night_time = _normalize_hhmm(self.night_log_time_input.text())
+        b_event_reminder_minutes = self.b_event_reminder_minutes_input.value()
 
         if morning_time is None:
             self.status_label.setText("朝の予定確認時刻はHH:MM形式で入力してください。")
@@ -1131,16 +1177,22 @@ class DayView(QWidget):
         try:
             set_setting(MORNING_CHECK_TIME_KEY, morning_time)
             set_setting(NIGHT_LOG_TIME_KEY, night_time)
+            set_setting(
+                B_EVENT_REMINDER_MINUTES_KEY,
+                str(b_event_reminder_minutes),
+            )
         except Exception as exc:
-            self.status_label.setText(f"確認時刻の保存に失敗しました: {exc}")
+            self.status_label.setText(f"通知設定の保存に失敗しました: {exc}")
             return
 
         self.morning_check_time = morning_time
         self.night_log_time = night_time
+        self.b_event_reminder_minutes = b_event_reminder_minutes
         self.morning_check_time_input.setText(morning_time)
         self.night_log_time_input.setText(night_time)
         self._update_reminder_summary()
-        self.status_label.setText("確認時刻を保存しました。")
+        self.refresh()
+        self.status_label.setText("通知設定を保存しました。")
 
     def _build_date_controls(self) -> QGroupBox:
         group = QGroupBox("日付操作")
@@ -1531,7 +1583,7 @@ class DayView(QWidget):
         return group
 
     def _wrap_reminder_settings(self) -> QGroupBox:
-        group = QGroupBox("アプリ内リマインド")
+        group = QGroupBox("Windows通知リマインド")
         layout = QVBoxLayout(group)
         form = QFormLayout()
 
@@ -1540,6 +1592,7 @@ class DayView(QWidget):
 
         form.addRow("朝の予定確認時刻", self.morning_check_time_input)
         form.addRow("夜のログ入力確認時刻", self.night_log_time_input)
+        form.addRow("B予定の自動通知", self.b_event_reminder_minutes_input)
 
         layout.addWidget(self.reminder_summary_label)
         layout.addLayout(form)
@@ -2111,23 +2164,85 @@ class DayView(QWidget):
         events: list[dict],
         allocations: list[dict],
     ) -> None:
+        self.reminder_targets = self._make_reminder_targets(events, allocations)
+        self._update_reminder_summary()
+
+    def _load_reminder_targets_for_date(self, target_date: str) -> list[dict[str, str]]:
+        if list_schedule_exceptions_for_date(target_date):
+            return []
+
+        events = [
+            dict(event, source="event")
+            for event in list_events_by_date(target_date)
+            if event["type"] == "B"
+        ]
+        fixed_time_routines = [
+            event
+            for event in list_routine_events_for_date(target_date)
+            if event.get("mode") == "fixed_time"
+        ]
+        scheduled_events = sorted(
+            events + fixed_time_routines,
+            key=lambda event: (str(event.get("start_dt", "")), _event_display_id(event)),
+        )
+        tasks = _tasks_available_on_date(
+            _unfinished_tasks(list_a_tasks()),
+            target_date,
+        )
+        allocations = self._build_allocations_for_date(target_date, tasks)
+        return self._make_reminder_targets(scheduled_events, allocations)
+
+    def _make_reminder_targets(
+        self,
+        events: list[dict],
+        allocations: list[dict],
+    ) -> list[dict[str, str]]:
         targets: list[dict[str, str]] = []
 
         for event in events:
-            if str(event.get("remind_start", "0")) != "1":
-                continue
+            event_source = _event_source(event)
+            event_id = _event_ref_id(event)
+            if str(event.get("type", "")) == "B":
+                before_minute = _datetime_minute_key_before(
+                    str(event["start_dt"]),
+                    self.b_event_reminder_minutes,
+                )
+                if before_minute is not None:
+                    targets.append(
+                        {
+                            "key": (
+                                f"{event_source}:{event_id}:"
+                                f"before-{self.b_event_reminder_minutes}:{before_minute}"
+                            ),
+                            "start_minute": before_minute,
+                            "message": (
+                                f'B予定「{event["title"]}」の開始'
+                                f"{self.b_event_reminder_minutes}分前です。"
+                            ),
+                        }
+                    )
 
-            start_minute = _datetime_minute_key(str(event["start_dt"]))
-            if start_minute is None:
-                continue
+            if str(event.get("remind_start", "0")) == "1":
+                start_minute = _datetime_minute_key(str(event["start_dt"]))
+                if start_minute is not None:
+                    targets.append(
+                        {
+                            "key": f"{event_source}:{event_id}:start:{start_minute}",
+                            "start_minute": start_minute,
+                            "message": f'B/C予定「{event["title"]}」が始まります。',
+                        }
+                    )
 
-            targets.append(
-                {
-                    "key": f'{_event_source(event)}:{_event_ref_id(event)}:{start_minute}',
-                    "start_minute": start_minute,
-                    "message": f'B/C予定「{event["title"]}」が始まります。',
-                }
-            )
+            if str(event.get("remind_end", "0")) == "1":
+                end_minute = _datetime_minute_key(str(event["end_dt"]))
+                if end_minute is not None:
+                    targets.append(
+                        {
+                            "key": f"{event_source}:{event_id}:end:{end_minute}",
+                            "start_minute": end_minute,
+                            "message": f'B/C予定「{event["title"]}」が終了する時間です。',
+                        }
+                    )
 
         for allocation in allocations:
             start_minute = _datetime_minute_key(str(allocation["start"]))
@@ -2142,8 +2257,7 @@ class DayView(QWidget):
                 }
             )
 
-        self.reminder_targets = targets
-        self._update_reminder_summary()
+        return targets
 
     def _set_rows(self, table: QTableWidget, rows: list[list[str]]) -> None:
         table.setRowCount(len(rows))
@@ -2535,9 +2649,14 @@ class DayView(QWidget):
                 NIGHT_LOG_TIME_KEY,
                 DEFAULT_NIGHT_LOG_TIME,
             )
+            b_event_reminder_minutes = get_setting(
+                B_EVENT_REMINDER_MINUTES_KEY,
+                str(DEFAULT_B_EVENT_REMINDER_MINUTES),
+            )
         except Exception:
             morning_time = DEFAULT_MORNING_CHECK_TIME
             night_time = DEFAULT_NIGHT_LOG_TIME
+            b_event_reminder_minutes = str(DEFAULT_B_EVENT_REMINDER_MINUTES)
 
         self.morning_check_time = (
             _normalize_hhmm(morning_time) or DEFAULT_MORNING_CHECK_TIME
@@ -2545,14 +2664,19 @@ class DayView(QWidget):
         self.night_log_time = (
             _normalize_hhmm(night_time) or DEFAULT_NIGHT_LOG_TIME
         )
+        self.b_event_reminder_minutes = _normalize_b_event_reminder_minutes(
+            b_event_reminder_minutes
+        )
         self.morning_check_time_input.setText(self.morning_check_time)
         self.night_log_time_input.setText(self.night_log_time)
+        self.b_event_reminder_minutes_input.setValue(self.b_event_reminder_minutes)
         self._update_reminder_summary()
 
     def _update_reminder_summary(self) -> None:
         self.reminder_summary_label.setText(
             f"朝の予定確認: {self.morning_check_time} / "
             f"夜のログ入力確認: {self.night_log_time} / "
+            f"B予定: {self.b_event_reminder_minutes}分前に自動通知 / "
             f"現在のリマインド対象: {len(self.reminder_targets)}件"
         )
 
@@ -2809,6 +2933,23 @@ def _datetime_minute_key(value: str) -> str | None:
     if parsed is None:
         return None
     return parsed.strftime("%Y-%m-%dT%H:%M")
+
+
+def _datetime_minute_key_before(value: str, minutes: int) -> str | None:
+    parsed = _parse_event_datetime(value)
+    if parsed is None:
+        return None
+    return (parsed - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M")
+
+
+def _normalize_b_event_reminder_minutes(value: str | None) -> int:
+    try:
+        minutes = int(value or "")
+    except ValueError:
+        return DEFAULT_B_EVENT_REMINDER_MINUTES
+    if not 1 <= minutes <= MAX_B_EVENT_REMINDER_MINUTES:
+        return DEFAULT_B_EVENT_REMINDER_MINUTES
+    return minutes
 
 
 def _task_progress_values(task: dict) -> tuple[int, int, float, int]:

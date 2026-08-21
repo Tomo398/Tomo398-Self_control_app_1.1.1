@@ -1,4 +1,6 @@
 from ui.day_view import (
+    _datetime_minute_key_before,
+    _normalize_b_event_reminder_minutes,
     _split_expired_tasks_for_results,
     _tasks_for_day,
     _task_total_minutes_for_input,
@@ -8,6 +10,53 @@ from ui.day_view import (
     _tasks_within_25_percent_of_estimate,
     _unfinished_tasks,
 )
+from ui.progress_plot import build_progress_plot_points
+
+
+def test_b_event_reminder_minute_key_can_cross_midnight() -> None:
+    assert (
+        _datetime_minute_key_before("2026-08-22T00:05:00", 10)
+        == "2026-08-21T23:55"
+    )
+
+
+def test_b_event_reminder_minutes_falls_back_for_invalid_settings() -> None:
+    assert _normalize_b_event_reminder_minutes("30") == 30
+    assert _normalize_b_event_reminder_minutes("0") == 10
+    assert _normalize_b_event_reminder_minutes("invalid") == 10
+
+
+def test_progress_plot_builds_hoverable_task_points_and_stacks_nearby_values() -> None:
+    points = build_progress_plot_points(
+        [
+            {
+                "title": "Task A",
+                "start_date": "2026-08-01",
+                "deadline_date": "2026-08-10",
+                "total_minutes": 100,
+                "actual_minutes": 41,
+            },
+            {
+                "title": "Task B",
+                "start_date": "2026-08-11",
+                "deadline_date": "2026-08-20",
+                "total_minutes": 200,
+                "actual_minutes": 98,
+            },
+            {
+                "title": "No estimate",
+                "total_minutes": 0,
+                "actual_minutes": 30,
+            },
+        ]
+    )
+
+    assert [(point["title"], point["progress"], point["count"]) for point in points] == [
+        ("Task A", 41.0, 1),
+        ("Task B", 49.0, 2),
+    ]
+    assert points[0]["start_date"] == "2026-08-01"
+    assert points[0]["deadline_date"] == "2026-08-10"
 
 
 def test_yearly_task_input_does_not_require_minutes() -> None:
