@@ -1,5 +1,8 @@
+from datetime import date
+
 from ui.day_view import (
     _datetime_minute_key_before,
+    _filter_items_overlapping_period,
     _normalize_b_event_reminder_minutes,
     _split_expired_tasks_for_results,
     _tasks_for_day,
@@ -57,6 +60,25 @@ def test_progress_plot_builds_hoverable_task_points_and_stacks_nearby_values() -
     ]
     assert points[0]["start_date"] == "2026-08-01"
     assert points[0]["deadline_date"] == "2026-08-10"
+
+
+def test_display_period_filter_includes_overlapping_date_ranges() -> None:
+    items = [
+        {"id": 1, "start": "2026-08-01", "end": "2026-08-07"},
+        {"id": 2, "start": "2026-08-10", "end": "2026-08-20"},
+        {"id": 3, "start": "2026-08-16", "end": "2026-08-18"},
+        {"id": 4, "start": "invalid", "end": "2026-08-12"},
+    ]
+
+    filtered = _filter_items_overlapping_period(
+        items,
+        date(2026, 8, 8),
+        7,
+        item_start_key="start",
+        item_end_key="end",
+    )
+
+    assert [item["id"] for item in filtered] == [2]
 
 
 def test_yearly_task_input_does_not_require_minutes() -> None:

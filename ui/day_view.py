@@ -61,7 +61,6 @@ from data.db import (
     recompute_remaining_minutes,
     set_setting,
     update_a_task_dates,
-    update_a_task_total_minutes,
     update_a_task_status,
     upsert_daily_log,
 )
@@ -125,8 +124,6 @@ class DayView(QWidget):
         self.task_minutes_input = QLineEdit()
         self.task_scale_label_input = QComboBox()
         self.add_task_button = QPushButton("Aタスク追加")
-        self.completed_task_total_update_input = QLineEdit()
-        self.update_completed_task_total_button = QPushButton("選択タスクの総時間を更新")
         self.task_start_update_input = QLineEdit()
         self.task_deadline_update_input = QLineEdit()
         self.update_task_deadline_button = QPushButton("A日付更新")
@@ -217,6 +214,8 @@ class DayView(QWidget):
             "想定時間±25%以内の完了済みAタスクなし"
         )
         self.completed_tasks_summary_label.setWordWrap(True)
+        self.delete_tasks_summary_label = QLabel()
+        self.delete_tasks_summary_label.setWordWrap(True)
         self.progress_plot = ProgressPlot()
 
         self.events_table = self._create_table(["ID", "種別", "タイトル", "開始", "終了", "メモ"])
@@ -292,9 +291,6 @@ class DayView(QWidget):
         self.task_scale_label_input.currentIndexChanged.connect(
             self._update_task_minutes_input
         )
-        self.update_completed_task_total_button.clicked.connect(
-            self.update_selected_completed_task_total
-        )
         self.update_task_deadline_button.clicked.connect(
             self.update_selected_task_deadline
         )
@@ -367,9 +363,9 @@ class DayView(QWidget):
     def _build_schedule_tab(self) -> QWidget:
         return self._build_scroll_tab(
             [
+                self._build_schedule_controls(),
                 self._wrap_delete_tasks_table(),
                 self._wrap_exceptions_table(),
-                self._build_schedule_controls(),
                 self._wrap_schedule_overview_table(),
                 self._wrap_routine_rules_table(),
             ]
@@ -528,9 +524,7 @@ class DayView(QWidget):
         self._set_completed_tasks(
             _tasks_within_25_percent_of_estimate(completed_tasks)
         )
-        self._set_delete_tasks(active_tasks)
         self._set_routine_rules(routine_rules)
-        self._set_schedule_exceptions(all_exceptions)
         self._set_candidates(candidates)
         self._set_tasks(tasks_with_targets)
         self._set_allocations(allocations)
@@ -594,6 +588,20 @@ class DayView(QWidget):
 
         try:
             entries = self._build_schedule_overview_entries(start_date, period_days)
+            filtered_tasks = _filter_items_overlapping_period(
+                list_a_tasks(),
+                start_date,
+                period_days,
+                item_start_key="start_date",
+                item_end_key="deadline_date",
+            )
+            filtered_exceptions = _filter_items_overlapping_period(
+                list_schedule_exceptions(),
+                start_date,
+                period_days,
+                item_start_key="start_date",
+                item_end_key="end_date",
+            )
         except Exception as exc:
             message = f"予定一覧の読み込みに失敗しました: {exc}"
             self._set_schedule_overview_error(message)
@@ -602,9 +610,19 @@ class DayView(QWidget):
             return
 
         self._set_schedule_overview(entries, start_text, period_days)
+        self._set_delete_tasks(filtered_tasks)
+        self._set_schedule_exceptions(filtered_exceptions)
+        period_summary = f"{start_text}から{period_days}日分"
+        self.delete_tasks_summary_label.setText(
+            f"{period_summary}に期間が重なるAタスク: {len(filtered_tasks)}件"
+        )
+        self.exception_summary_label.setText(
+            f"{period_summary}に期間が重なる例外日: {len(filtered_exceptions)}件"
+        )
         if set_status:
             self.status_label.setText(
-                f"予定一覧を更新しました: {start_text}から{period_days}日分 / {len(entries)}件"
+                f"表示を更新しました: {period_summary} / 予定 {len(entries)}件 / "
+                f"Aタスク {len(filtered_tasks)}件 / 例外日 {len(filtered_exceptions)}件"
             )
 
     def add_a_task_candidate(self) -> None:
@@ -706,47 +724,6 @@ class DayView(QWidget):
         self.refresh()
         self.status_label.setText(status_message)
 
-    def update_selected_completed_task_total(self) -> None:
-        a_task_id = self._selected_row_id(self.completed_tasks_table)
-        new_total_minutes_text = self.completed_task_total_update_input.text().strip()
-
-        self._update_task_total(
-            a_task_id=a_task_id,
-            new_total_minutes_text=new_total_minutes_text,
-            input_widget=self.completed_task_total_update_input,
-        )
-
-    def _update_task_total(
-        self,
-        a_task_id: int | None,
-        new_total_minutes_text: str,
-        input_widget: QLineEdit,
-    ) -> None:
-
-        error = self._validate_task_total_update_input(
-            a_task_id,
-            new_total_minutes_text,
-        )
-        if error:
-            self.status_label.setText(error)
-            return
-
-        try:
-            new_total_minutes = int(new_total_minutes_text)
-            remaining_minutes = update_a_task_total_minutes(
-                a_task_id=int(a_task_id),
-                new_total_minutes=new_total_minutes,
-            )
-        except Exception as exc:
-            self.status_label.setText(f"A想定時間の更新に失敗しました: {exc}")
-            return
-
-        input_widget.clear()
-        self.refresh()
-        self.status_label.setText(
-            f"A想定時間を更新しました。残り時間: {remaining_minutes}分"
-        )
-
     def update_selected_task_deadline(self) -> None:
         a_task_id = self._selected_row_id(self.tasks_table)
         new_start_date = self.task_start_update_input.text().strip()
@@ -759,6 +736,18 @@ class DayView(QWidget):
         )
         if error:
             self.status_label.setText(error)
+            return
+
+        answer = QMessageBox.warning(
+            self,
+            "Aタスク日付更新の確認",
+            "基本的にAタスクの日付を更新することは許されていません。"
+            "本当に更新してよろしいですか？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            self.status_label.setText("Aタスクの日付更新をキャンセルしました。")
             return
 
         try:
@@ -1239,14 +1228,6 @@ class DayView(QWidget):
         layout = QVBoxLayout(group)
         layout.addWidget(self.completed_tasks_summary_label)
         layout.addWidget(self.completed_tasks_table)
-        update_form = QFormLayout()
-        self.completed_task_total_update_input.setPlaceholderText("例: 50")
-        update_form.addRow(
-            "新しい想定総時間(分)",
-            self.completed_task_total_update_input,
-        )
-        update_form.addRow(self.update_completed_task_total_button)
-        layout.addLayout(update_form)
         return group
 
     def _wrap_result_expired_tasks_table(self) -> QGroupBox:
@@ -1542,6 +1523,7 @@ class DayView(QWidget):
     def _wrap_delete_tasks_table(self) -> QGroupBox:
         group = QGroupBox("Aタスク削除")
         layout = QVBoxLayout(group)
+        layout.addWidget(self.delete_tasks_summary_label)
         layout.addWidget(self.delete_tasks_table)
         actions = QHBoxLayout()
         actions.addStretch(1)
@@ -1780,6 +1762,10 @@ class DayView(QWidget):
         self.schedule_overview_table.setRowCount(0)
         self.delete_schedule_overview_item_button.setEnabled(False)
         self.schedule_overview_summary_label.setText(message)
+        self._set_delete_tasks([])
+        self._set_schedule_exceptions([])
+        self.delete_tasks_summary_label.setText(message)
+        self.exception_summary_label.setText(message)
 
     def _set_completed_tasks(self, tasks: list[dict]) -> None:
         self.displayed_completed_task_ids = []
@@ -2465,26 +2451,6 @@ class DayView(QWidget):
             return "Aタスク候補メモのタイトルを入力してください。"
         return None
 
-    def _validate_task_total_update_input(
-        self,
-        a_task_id: int | None,
-        new_total_minutes_text: str,
-    ) -> str | None:
-        if a_task_id is None:
-            return "更新するAタスクを選択してください。"
-        if not new_total_minutes_text:
-            return "新しい想定総時間を入力してください。"
-
-        try:
-            new_total_minutes = int(new_total_minutes_text)
-        except ValueError:
-            return "新しい想定総時間は整数で入力してください。"
-
-        if new_total_minutes <= 0:
-            return "新しい想定総時間は1分以上で入力してください。"
-
-        return None
-
     def _validate_task_date_update_input(
         self,
         a_task_id: int | None,
@@ -2985,6 +2951,28 @@ def _tasks_available_on_date(tasks: list[dict], target_date: str) -> list[dict]:
         for task in tasks
         if str(task["deadline_date"]) >= target_date
     ]
+
+
+def _filter_items_overlapping_period(
+    items: list[dict],
+    period_start: date,
+    period_days: int,
+    *,
+    item_start_key: str,
+    item_end_key: str,
+) -> list[dict]:
+    """Return items whose inclusive date range overlaps the display period."""
+    period_end = period_start + timedelta(days=max(period_days, 1) - 1)
+    filtered = []
+    for item in items:
+        try:
+            item_start = date.fromisoformat(str(item[item_start_key]))
+            item_end = date.fromisoformat(str(item[item_end_key]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if item_start <= period_end and item_end >= period_start:
+            filtered.append(item)
+    return filtered
 
 
 def _tasks_for_day(
