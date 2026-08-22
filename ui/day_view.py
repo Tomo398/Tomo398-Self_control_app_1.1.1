@@ -72,10 +72,13 @@ WEEKDAY_LABELS = ["月", "火", "水", "木", "金", "土", "日"]
 MORNING_CHECK_TIME_KEY = "morning_check_time"
 NIGHT_LOG_TIME_KEY = "night_log_time"
 B_EVENT_REMINDER_MINUTES_KEY = "b_event_reminder_minutes"
+DAILY_GANTT_REMINDER_MINUTES_KEY = "daily_gantt_reminder_minutes"
 DEFAULT_MORNING_CHECK_TIME = "08:00"
 DEFAULT_NIGHT_LOG_TIME = "23:00"
 DEFAULT_B_EVENT_REMINDER_MINUTES = 10
+DEFAULT_DAILY_GANTT_REMINDER_MINUTES = 30
 MAX_B_EVENT_REMINDER_MINUTES = 1440
+MAX_DAILY_GANTT_REMINDER_MINUTES = 1440
 EXPIRED_TASK_RESULTS_AFTER_DAYS = 7
 TASK_SCALE_LABELS = {
     "weekly": "週単位",
@@ -184,6 +187,11 @@ class DayView(QWidget):
             MAX_B_EVENT_REMINDER_MINUTES,
         )
         self.b_event_reminder_minutes_input.setSuffix(" 分前")
+        self.daily_gantt_reminder_minutes_input = QSpinBox()
+        self.daily_gantt_reminder_minutes_input.setRange(
+            1, MAX_DAILY_GANTT_REMINDER_MINUTES
+        )
+        self.daily_gantt_reminder_minutes_input.setSuffix(" 分ごと")
         self.save_check_times_button = QPushButton("通知設定を保存")
         self.capacity_summary_label = QLabel()
         self.capacity_summary_label.setWordWrap(True)
@@ -1126,6 +1134,26 @@ class DayView(QWidget):
             messages.append(message)
 
         try:
+            has_daily_gantt = bool(list_daily_task_allocations(current_date))
+            is_exception_day = bool(
+                list_schedule_exceptions_for_date(current_date)
+            )
+            if _should_remind_missing_daily_gantt(
+                now,
+                self.daily_gantt_reminder_minutes,
+                has_daily_gantt=has_daily_gantt,
+                is_exception_day=is_exception_day,
+            ):
+                key = f"{current_date}:missing-daily-gantt:{current_time}"
+                if key not in self.notified_check_reminder_keys:
+                    self.notified_check_reminder_keys.add(key)
+                    messages.append(
+                        "今日の日単位ガントチャートを入力してください"
+                    )
+        except Exception as exc:
+            self.status_label.setText(f"日別ガント通知の確認に失敗しました: {exc}")
+
+        try:
             reminder_targets = self._load_reminder_targets_for_date(current_date)
             # 翌日未明のB予定は「n分前」が前日に入ることがある。
             next_date = (
@@ -1156,6 +1184,9 @@ class DayView(QWidget):
         morning_time = _normalize_hhmm(self.morning_check_time_input.text())
         night_time = _normalize_hhmm(self.night_log_time_input.text())
         b_event_reminder_minutes = self.b_event_reminder_minutes_input.value()
+        daily_gantt_reminder_minutes = (
+            self.daily_gantt_reminder_minutes_input.value()
+        )
 
         if morning_time is None:
             self.status_label.setText("朝の予定確認時刻はHH:MM形式で入力してください。")
@@ -1171,6 +1202,10 @@ class DayView(QWidget):
                 B_EVENT_REMINDER_MINUTES_KEY,
                 str(b_event_reminder_minutes),
             )
+            set_setting(
+                DAILY_GANTT_REMINDER_MINUTES_KEY,
+                str(daily_gantt_reminder_minutes),
+            )
         except Exception as exc:
             self.status_label.setText(f"通知設定の保存に失敗しました: {exc}")
             return
@@ -1178,6 +1213,7 @@ class DayView(QWidget):
         self.morning_check_time = morning_time
         self.night_log_time = night_time
         self.b_event_reminder_minutes = b_event_reminder_minutes
+        self.daily_gantt_reminder_minutes = daily_gantt_reminder_minutes
         self.morning_check_time_input.setText(morning_time)
         self.night_log_time_input.setText(night_time)
         self._update_reminder_summary()
@@ -1576,6 +1612,9 @@ class DayView(QWidget):
         form.addRow("朝の予定確認時刻", self.morning_check_time_input)
         form.addRow("夜のログ入力確認時刻", self.night_log_time_input)
         form.addRow("B予定の自動通知", self.b_event_reminder_minutes_input)
+        form.addRow(
+            "日別ガント未入力通知", self.daily_gantt_reminder_minutes_input
+        )
 
         layout.addWidget(self.reminder_summary_label)
         layout.addLayout(form)
@@ -2602,10 +2641,17 @@ class DayView(QWidget):
                 B_EVENT_REMINDER_MINUTES_KEY,
                 str(DEFAULT_B_EVENT_REMINDER_MINUTES),
             )
+            daily_gantt_reminder_minutes = get_setting(
+                DAILY_GANTT_REMINDER_MINUTES_KEY,
+                str(DEFAULT_DAILY_GANTT_REMINDER_MINUTES),
+            )
         except Exception:
             morning_time = DEFAULT_MORNING_CHECK_TIME
             night_time = DEFAULT_NIGHT_LOG_TIME
             b_event_reminder_minutes = str(DEFAULT_B_EVENT_REMINDER_MINUTES)
+            daily_gantt_reminder_minutes = str(
+                DEFAULT_DAILY_GANTT_REMINDER_MINUTES
+            )
 
         self.morning_check_time = (
             _normalize_hhmm(morning_time) or DEFAULT_MORNING_CHECK_TIME
@@ -2616,9 +2662,17 @@ class DayView(QWidget):
         self.b_event_reminder_minutes = _normalize_b_event_reminder_minutes(
             b_event_reminder_minutes
         )
+        self.daily_gantt_reminder_minutes = (
+            _normalize_daily_gantt_reminder_minutes(
+                daily_gantt_reminder_minutes
+            )
+        )
         self.morning_check_time_input.setText(self.morning_check_time)
         self.night_log_time_input.setText(self.night_log_time)
         self.b_event_reminder_minutes_input.setValue(self.b_event_reminder_minutes)
+        self.daily_gantt_reminder_minutes_input.setValue(
+            self.daily_gantt_reminder_minutes
+        )
         self._update_reminder_summary()
 
     def _update_reminder_summary(self) -> None:
@@ -2626,6 +2680,7 @@ class DayView(QWidget):
             f"朝の予定確認: {self.morning_check_time} / "
             f"夜のログ入力確認: {self.night_log_time} / "
             f"B予定: {self.b_event_reminder_minutes}分前に自動通知 / "
+            f"日別ガント未入力: {self.daily_gantt_reminder_minutes}分ごとに通知 / "
             f"現在のリマインド対象: {len(self.reminder_targets)}件"
         )
 
@@ -2899,6 +2954,29 @@ def _normalize_b_event_reminder_minutes(value: str | None) -> int:
     if not 1 <= minutes <= MAX_B_EVENT_REMINDER_MINUTES:
         return DEFAULT_B_EVENT_REMINDER_MINUTES
     return minutes
+
+
+def _normalize_daily_gantt_reminder_minutes(value: str | None) -> int:
+    try:
+        minutes = int(value or "")
+    except ValueError:
+        return DEFAULT_DAILY_GANTT_REMINDER_MINUTES
+    if not 1 <= minutes <= MAX_DAILY_GANTT_REMINDER_MINUTES:
+        return DEFAULT_DAILY_GANTT_REMINDER_MINUTES
+    return minutes
+
+
+def _should_remind_missing_daily_gantt(
+    now: datetime,
+    interval_minutes: int,
+    *,
+    has_daily_gantt: bool,
+    is_exception_day: bool,
+) -> bool:
+    if has_daily_gantt or is_exception_day or now.weekday() == 6:
+        return False
+    minutes_since_midnight = now.hour * 60 + now.minute
+    return minutes_since_midnight % max(interval_minutes, 1) == 0
 
 
 def _task_progress_values(task: dict) -> tuple[int, int, float, int]:

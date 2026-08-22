@@ -236,6 +236,9 @@ def insert_daily_task_allocation(
     conn = connect(db_path)
     try:
         _validate_daily_allocation_task(conn, a_task_id, allocation_date)
+        _validate_daily_allocation_fixed_c_overlap(
+            conn, allocation_date, start_time, end_time
+        )
         _validate_daily_allocation_overlap(
             conn, allocation_date, start_time, end_time
         )
@@ -300,6 +303,9 @@ def update_daily_task_allocation(
     conn = connect(db_path)
     try:
         _validate_daily_allocation_task(conn, a_task_id, allocation_date)
+        _validate_daily_allocation_fixed_c_overlap(
+            conn, allocation_date, start_time, end_time
+        )
         _validate_daily_allocation_overlap(
             conn, allocation_date, start_time, end_time,
             excluded_allocation_id=allocation_id,
@@ -1386,6 +1392,29 @@ def _validate_daily_allocation_overlap(
     ).fetchone()
     if overlap is not None:
         raise ValueError("daily allocation times must not overlap")
+
+
+def _validate_daily_allocation_fixed_c_overlap(
+    conn: sqlite3.Connection,
+    allocation_date: str,
+    start_time: str,
+    end_time: str,
+) -> None:
+    target_weekday = date.fromisoformat(allocation_date).weekday()
+    routines = conn.execute(
+        """
+        SELECT title, start_time, end_time, weekdays
+        FROM routine_events
+        WHERE mode = 'fixed_time'
+        """
+    ).fetchall()
+    for routine in routines:
+        if not _weekday_applies(str(routine["weekdays"]), target_weekday):
+            continue
+        if str(routine["start_time"]) < end_time and str(routine["end_time"]) > start_time:
+            raise ValueError(
+                f'daily allocation overlaps fixed-time C: {routine["title"]}'
+            )
 
 
 def _daily_allocation_dict(allocation: dict) -> dict:

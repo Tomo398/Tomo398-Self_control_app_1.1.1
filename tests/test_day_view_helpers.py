@@ -1,10 +1,12 @@
-from datetime import date
+from datetime import date, datetime
 
 from ui.day_view import (
     _datetime_minute_key_before,
     _filter_items_overlapping_period,
     _normalize_b_event_reminder_minutes,
+    _normalize_daily_gantt_reminder_minutes,
     _split_expired_tasks_for_results,
+    _should_remind_missing_daily_gantt,
     _tasks_for_day,
     _tasks_past_target_period,
     _task_total_minutes_for_input,
@@ -28,6 +30,25 @@ def test_b_event_reminder_minutes_falls_back_for_invalid_settings() -> None:
     assert _normalize_b_event_reminder_minutes("30") == 30
     assert _normalize_b_event_reminder_minutes("0") == 10
     assert _normalize_b_event_reminder_minutes("invalid") == 10
+
+
+def test_daily_gantt_reminder_interval_and_exclusions() -> None:
+    monday = datetime(2026, 8, 24, 9, 30)
+    sunday = datetime(2026, 8, 23, 9, 30)
+    assert _normalize_daily_gantt_reminder_minutes("45") == 45
+    assert _normalize_daily_gantt_reminder_minutes("0") == 30
+    assert _should_remind_missing_daily_gantt(
+        monday, 30, has_daily_gantt=False, is_exception_day=False
+    )
+    assert not _should_remind_missing_daily_gantt(
+        monday, 30, has_daily_gantt=True, is_exception_day=False
+    )
+    assert not _should_remind_missing_daily_gantt(
+        monday, 30, has_daily_gantt=False, is_exception_day=True
+    )
+    assert not _should_remind_missing_daily_gantt(
+        sunday, 30, has_daily_gantt=False, is_exception_day=False
+    )
 
 
 def test_progress_plot_builds_hoverable_task_points_and_stacks_nearby_values() -> None:

@@ -6,7 +6,9 @@ from ui.gantt_view import (
     stages_overlapping_range,
     task_color,
     task_scales_for_view,
+    tasks_for_daily_gantt,
     timeline_slots,
+    yearly_task_rows,
 )
 
 
@@ -33,11 +35,59 @@ def test_daily_allocation_overlaps_hour_axis() -> None:
     assert not allocation_overlaps_hour(allocation, 12)
 
 
+def test_daily_candidates_include_period_boundaries_and_over_estimate_tasks() -> None:
+    tasks = [
+        {
+            "id": 1,
+            "task_scale_label": "weekly",
+            "start_date": "2026-08-22",
+            "deadline_date": "2026-08-24",
+            "remaining_minutes": 0,
+            "actual_minutes": 180,
+            "total_minutes": 120,
+        },
+        {
+            "id": 2,
+            "task_scale_label": "monthly",
+            "start_date": "2026-08-20",
+            "deadline_date": "2026-08-22",
+            "remaining_minutes": 60,
+        },
+        {
+            "id": 3,
+            "task_scale_label": "yearly",
+            "start_date": "2026-01-01",
+            "deadline_date": "2026-12-31",
+        },
+    ]
+
+    assert tasks_for_daily_gantt(tasks, date(2026, 8, 22)) == tasks[:2]
+
+
 def test_year_view_uses_twelve_month_slots() -> None:
     slots = timeline_slots("yearly", date(2026, 8, 20))
     assert len(slots) == 12
     assert slots[0] == (date(2026, 1, 1), date(2026, 1, 31), "1月")
     assert slots[-1] == (date(2026, 12, 1), date(2026, 12, 31), "12月")
+
+
+def test_multi_year_task_expands_to_vertical_year_rows() -> None:
+    task = {
+        "id": 1,
+        "start_date": "2025-10-01",
+        "deadline_date": "2027-03-31",
+    }
+    unrelated = {
+        "id": 2,
+        "start_date": "2028-01-01",
+        "deadline_date": "2028-12-31",
+    }
+
+    assert yearly_task_rows([task, unrelated], 2026) == [
+        (task, 2025),
+        (task, 2026),
+        (task, 2027),
+    ]
 
 
 def test_month_view_combines_weekly_and_monthly_tasks() -> None:

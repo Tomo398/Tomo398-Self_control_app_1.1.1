@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date
+
 from PySide6.QtGui import QAction, QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -10,6 +12,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
 )
 
+from data.db import list_daily_task_allocations
 from ui.day_view import DayView
 from ui.gantt_view import GanttView
 
@@ -26,6 +29,9 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.gantt_view, "ガントチャート")
         self.tabs.currentChanged.connect(self._refresh_current_tab)
         self.setCentralWidget(self.tabs)
+        if not list_daily_task_allocations(date.today().isoformat()):
+            self.gantt_view.scale_input.setCurrentText("日")
+            self.tabs.setCurrentWidget(self.gantt_view)
 
         self._quitting = False
         self._hide_notice_shown = False

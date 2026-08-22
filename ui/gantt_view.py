@@ -89,6 +89,40 @@ def task_scales_for_view(scale: str) -> set[str]:
     raise ValueError(f"unsupported Gantt scale: {scale}")
 
 
+def tasks_for_daily_gantt(tasks: list[dict], target_date: date) -> list[dict]:
+    """Keep in-period daily candidates regardless of estimated-time progress."""
+    target_text = target_date.isoformat()
+    accepted_scales = task_scales_for_view("daily")
+    return [
+        task for task in tasks
+        if str(task.get("task_scale_label", "")) in accepted_scales
+        and str(task["start_date"]) <= target_text <= str(task["deadline_date"])
+    ]
+
+
+def yearly_task_rows(
+    tasks: list[dict],
+    anchor_year: int,
+) -> list[tuple[dict, int]]:
+    """Expand each task touching the anchor year into one vertical row per year."""
+    anchor_start = date(anchor_year, 1, 1)
+    anchor_end = date(anchor_year, 12, 31)
+    rows: list[tuple[dict, int]] = []
+    for task in tasks:
+        try:
+            task_start = date.fromisoformat(str(task["start_date"]))
+            task_end = date.fromisoformat(str(task["deadline_date"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if task_start > anchor_end or task_end < anchor_start:
+            continue
+        rows.extend(
+            (task, year)
+            for year in range(task_start.year, task_end.year + 1)
+        )
+    return rows
+
+
 def task_color(task_id: int, child: bool = False) -> str:
     """Return a stable parent/child color pair for an A task."""
     pair = TASK_COLORS[(int(task_id) - 1) % len(TASK_COLORS)]
@@ -341,11 +375,7 @@ class GanttView(QWidget):
             task for task in all_tasks if task["task_scale_label"] in accepted_scales
         ]
         if scale == "daily":
-            anchor_text = anchor.isoformat()
-            self.tasks = [
-                task for task in self.tasks
-                if str(task["start_date"]) <= anchor_text <= str(task["deadline_date"])
-            ]
+            self.tasks = tasks_for_daily_gantt(all_tasks, anchor)
         task_ids = {int(task["id"]) for task in self.tasks}
         self.stages = [
             stage for stage in list_task_stages() if int(stage["a_task_id"]) in task_ids
@@ -395,7 +425,8 @@ class GanttView(QWidget):
             self.table.show()
             self._render_year_table(view_start, view_end)
             self.hint_label.setText(
-                "年単位タスクを1タスク1段で表示し、工程名はタスクバー内へ直接記載します。"
+                "年単位タスクを1年につき1段で表示します。"
+                "複数年にわたるタスクは年ごとのガントを縦に並べます。"
             )
         self.period_label.setText(
             f"{view_start.isoformat()} ～ {view_end.isoformat()} / "
@@ -629,20 +660,17 @@ class GanttView(QWidget):
         return spacer
 
     def _render_year_table(self, view_start: date, view_end: date) -> None:
-        slots = timeline_slots(self._scale(), self._anchor())
-        visible_tasks = [
-            task for task in self.tasks
-            if task["start_date"] <= view_end.isoformat()
-            and task["deadline_date"] >= view_start.isoformat()
-        ]
+        rows = yearly_task_rows(self.tasks, self._anchor().year)
         self.table.clear()
-        self.table.setRowCount(len(visible_tasks))
-        self.table.setColumnCount(2 + len(slots))
+        self.table.setRowCount(len(rows))
+        self.table.setColumnCount(14)
         self.table.setHorizontalHeaderLabels(
-            ["タスク", "期間"] + [slot[2] for slot in slots]
+            ["タスク", "年 / タスク期間"]
+            + [f"{month}月" for month in range(1, 13)]
         )
         today = date.today()
-        for row, task in enumerate(visible_tasks):
+        for row, (task, display_year) in enumerate(rows):
+            slots = timeline_slots("yearly", date(display_year, 1, 1))
             task_id = int(task["id"])
             name = str(task["title"])
             base_color = task_color(task_id)
@@ -654,7 +682,13 @@ class GanttView(QWidget):
             title_item.setFont(font)
             start_text, end_text = task["start_date"], task["deadline_date"]
             self.table.setItem(row, 0, title_item)
-            self.table.setItem(row, 1, QTableWidgetItem(f"{start_text}\n～ {end_text}"))
+            self.table.setItem(
+                row,
+                1,
+                QTableWidgetItem(
+                    f"{display_year}\n{start_text} ～ {end_text}"
+                ),
+            )
             range_start = date.fromisoformat(start_text)
             range_end = date.fromisoformat(end_text)
             task_stages = [
@@ -689,7 +723,7 @@ class GanttView(QWidget):
                 self.table.setItem(row, offset, item)
 
         self.table.setColumnWidth(0, 220)
-        self.table.setColumnWidth(1, 145)
+        self.table.setColumnWidth(1, 210)
         timeline_width = 78
         for column in range(2, self.table.columnCount()):
             self.table.setColumnWidth(column, timeline_width)
@@ -881,6 +915,9 @@ class GanttView(QWidget):
 
     @staticmethod
     def _friendly_error(exc: Exception) -> str:
+        if str(exc).startswith("daily allocation overlaps fixed-time C:"):
+            title = str(exc).split(":", 1)[1].strip()
+            return f'固定時間のCタスク「{title}」と時刻が重複しています。'
         messages = {
             "title is required": "工程名を入力してください。",
             "start_date must be on or before end_date": "開始日は終了日以前にしてください。",
