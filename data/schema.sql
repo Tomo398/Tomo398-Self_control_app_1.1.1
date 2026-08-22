@@ -69,6 +69,19 @@ CREATE TABLE IF NOT EXISTS task_stages (
   CHECK(start_date <= end_date)
 );
 
+-- 日単位ガントで手動指定するAタスクの時間割
+CREATE TABLE IF NOT EXISTS daily_task_allocations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  a_task_id INTEGER NOT NULL,
+  allocation_date TEXT NOT NULL, -- YYYY-MM-DD
+  start_time TEXT NOT NULL,      -- HH:MM
+  end_time TEXT NOT NULL,        -- HH:MM
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (a_task_id) REFERENCES a_tasks(id) ON DELETE CASCADE,
+  CHECK(start_time < end_time)
+);
+
 -- Aタスク候補メモ（正式なAタスク化前の控え）
 CREATE TABLE IF NOT EXISTS a_task_candidates (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -104,5 +117,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_deadline ON a_tasks(deadline_date);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON a_tasks(status);
 CREATE INDEX IF NOT EXISTS idx_task_stages_task_dates
   ON task_stages(a_task_id, start_date, end_date);
+CREATE INDEX IF NOT EXISTS idx_daily_task_allocations_date_time
+  ON daily_task_allocations(allocation_date, start_time, end_time);
 CREATE INDEX IF NOT EXISTS idx_task_candidates_converted ON a_task_candidates(is_converted, created_at);
 CREATE INDEX IF NOT EXISTS idx_logs_date ON daily_logs(log_date);

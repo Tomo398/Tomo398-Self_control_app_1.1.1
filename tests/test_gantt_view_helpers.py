@@ -1,6 +1,7 @@
 from datetime import date
 
 from ui.gantt_view import (
+    allocation_overlaps_hour,
     period_bounds,
     stages_overlapping_range,
     task_color,
@@ -15,6 +16,21 @@ def test_month_period_handles_leap_year() -> None:
         date(2028, 2, 29),
     )
     assert timeline_slots("monthly", date(2028, 2, 10)) == []
+
+
+def test_day_period_and_target_task_scales() -> None:
+    anchor = date(2026, 8, 22)
+    assert period_bounds("daily", anchor) == (anchor, anchor)
+    assert task_scales_for_view("daily") == {"weekly", "monthly", "other"}
+
+
+def test_daily_allocation_overlaps_hour_axis() -> None:
+    allocation = {"start_time": "09:30", "end_time": "11:15"}
+    assert not allocation_overlaps_hour(allocation, 8)
+    assert allocation_overlaps_hour(allocation, 9)
+    assert allocation_overlaps_hour(allocation, 10)
+    assert allocation_overlaps_hour(allocation, 11)
+    assert not allocation_overlaps_hour(allocation, 12)
 
 
 def test_year_view_uses_twelve_month_slots() -> None:

@@ -222,6 +222,123 @@ def delete_task_stage(stage_id: int, db_path: Path = DEFAULT_DB_PATH) -> None:
         conn.close()
 
 
+def insert_daily_task_allocation(
+    a_task_id: int,
+    allocation_date: str,
+    start_time: str,
+    end_time: str,
+    note: str = "",
+    db_path: Path = DEFAULT_DB_PATH,
+) -> int:
+    allocation_date, start_time, end_time = _normalize_daily_allocation_values(
+        allocation_date, start_time, end_time
+    )
+    conn = connect(db_path)
+    try:
+        _validate_daily_allocation_task(conn, a_task_id, allocation_date)
+        _validate_daily_allocation_overlap(
+            conn, allocation_date, start_time, end_time
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO daily_task_allocations (
+              a_task_id, allocation_date, start_time, end_time, note
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (a_task_id, allocation_date, start_time, end_time, note.strip()),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+    finally:
+        conn.close()
+
+
+def list_daily_task_allocations(
+    allocation_date: str | None = None,
+    db_path: Path = DEFAULT_DB_PATH,
+) -> list[dict]:
+    conn = connect(db_path)
+    try:
+        params: tuple[str, ...] = ()
+        where = ""
+        if allocation_date is not None:
+            normalized_date = date.fromisoformat(allocation_date).isoformat()
+            where = "WHERE allocations.allocation_date = ?"
+            params = (normalized_date,)
+        rows = conn.execute(
+            f"""
+            SELECT
+              allocations.id, allocations.a_task_id,
+              allocations.allocation_date, allocations.start_time,
+              allocations.end_time, allocations.note,
+              a_tasks.title, a_tasks.task_scale_label
+            FROM daily_task_allocations AS allocations
+            JOIN a_tasks ON a_tasks.id = allocations.a_task_id
+            {where}
+            ORDER BY allocations.allocation_date, allocations.start_time,
+                     allocations.id
+            """,
+            params,
+        ).fetchall()
+        return [_daily_allocation_dict(dict(row)) for row in rows]
+    finally:
+        conn.close()
+
+
+def update_daily_task_allocation(
+    allocation_id: int,
+    a_task_id: int,
+    allocation_date: str,
+    start_time: str,
+    end_time: str,
+    note: str = "",
+    db_path: Path = DEFAULT_DB_PATH,
+) -> None:
+    allocation_date, start_time, end_time = _normalize_daily_allocation_values(
+        allocation_date, start_time, end_time
+    )
+    conn = connect(db_path)
+    try:
+        _validate_daily_allocation_task(conn, a_task_id, allocation_date)
+        _validate_daily_allocation_overlap(
+            conn, allocation_date, start_time, end_time,
+            excluded_allocation_id=allocation_id,
+        )
+        cur = conn.execute(
+            """
+            UPDATE daily_task_allocations
+            SET a_task_id = ?, allocation_date = ?, start_time = ?,
+                end_time = ?, note = ?
+            WHERE id = ?
+            """,
+            (
+                a_task_id, allocation_date, start_time, end_time,
+                note.strip(), allocation_id,
+            ),
+        )
+        if cur.rowcount == 0:
+            raise ValueError(f"daily_allocation_id not found: {allocation_id}")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def delete_daily_task_allocation(
+    allocation_id: int,
+    db_path: Path = DEFAULT_DB_PATH,
+) -> None:
+    conn = connect(db_path)
+    try:
+        cur = conn.execute(
+            "DELETE FROM daily_task_allocations WHERE id = ?", (allocation_id,)
+        )
+        if cur.rowcount == 0:
+            raise ValueError(f"daily_allocation_id not found: {allocation_id}")
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def list_completed_a_tasks(db_path: Path = DEFAULT_DB_PATH) -> list[dict]:
     conn = connect(db_path)
     try:
@@ -1206,6 +1323,83 @@ def _normalize_task_stage_values(
     if re.fullmatch(r"#[0-9A-F]{6}", normalized_color) is None:
         raise ValueError("color must be #RRGGBB")
     return normalized_title, start.isoformat(), end.isoformat(), normalized_color
+
+
+def _normalize_daily_allocation_values(
+    allocation_date: str,
+    start_time: str,
+    end_time: str,
+) -> tuple[str, str, str]:
+    normalized_date = date.fromisoformat(allocation_date).isoformat()
+    start = time.fromisoformat(start_time)
+    end = time.fromisoformat(end_time)
+    normalized_start = start.strftime("%H:%M")
+    normalized_end = end.strftime("%H:%M")
+    if normalized_start >= normalized_end:
+        raise ValueError("start_time must be before end_time")
+    return normalized_date, normalized_start, normalized_end
+
+
+def _validate_daily_allocation_task(
+    conn: sqlite3.Connection,
+    a_task_id: int,
+    allocation_date: str,
+) -> None:
+    task = conn.execute(
+        """
+        SELECT start_date, deadline_date, task_scale_label
+        FROM a_tasks WHERE id = ?
+        """,
+        (a_task_id,),
+    ).fetchone()
+    if task is None:
+        raise ValueError(f"a_task_id not found: {a_task_id}")
+    if str(task["task_scale_label"]) == "yearly":
+        raise ValueError("yearly tasks cannot use daily allocations")
+    if not (str(task["start_date"]) <= allocation_date <= str(task["deadline_date"])):
+        raise ValueError("allocation date must be inside the A task date range")
+
+
+def _validate_daily_allocation_overlap(
+    conn: sqlite3.Connection,
+    allocation_date: str,
+    start_time: str,
+    end_time: str,
+    *,
+    excluded_allocation_id: int | None = None,
+) -> None:
+    params: list[object] = [allocation_date, end_time, start_time]
+    excluded_sql = ""
+    if excluded_allocation_id is not None:
+        excluded_sql = "AND id != ?"
+        params.append(excluded_allocation_id)
+    overlap = conn.execute(
+        f"""
+        SELECT id FROM daily_task_allocations
+        WHERE allocation_date = ?
+          AND start_time < ?
+          AND end_time > ?
+          {excluded_sql}
+        LIMIT 1
+        """,
+        tuple(params),
+    ).fetchone()
+    if overlap is not None:
+        raise ValueError("daily allocation times must not overlap")
+
+
+def _daily_allocation_dict(allocation: dict) -> dict:
+    allocation_date = str(allocation["allocation_date"])
+    start_time = str(allocation["start_time"])
+    end_time = str(allocation["end_time"])
+    start_value = datetime.fromisoformat(f"{allocation_date}T{start_time}:00")
+    end_value = datetime.fromisoformat(f"{allocation_date}T{end_time}:00")
+    return {
+        **allocation,
+        "start": start_value.isoformat(),
+        "end": end_value.isoformat(),
+        "minutes": int((end_value - start_value).total_seconds() // 60),
+    }
 
 
 def _validate_stage_task_range(

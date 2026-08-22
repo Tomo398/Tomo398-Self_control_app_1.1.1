@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
 
 from core.scheduler import (
     DEFAULT_GRANULARITY_MINUTES,
-    allocate_tasks_to_free_blocks,
     attach_daily_targets_to_tasks,
     build_busy_blocks,
     build_capacity_summary,
@@ -51,6 +50,7 @@ from data.db import (
     list_a_task_candidates,
     list_completed_a_tasks,
     list_daily_logs_by_date,
+    list_daily_task_allocations,
     list_events_by_date,
     list_expired_active_a_tasks,
     list_routine_event_rules,
@@ -488,11 +488,8 @@ class DayView(QWidget):
                 today=self.target_date,
                 excluded_dates=excluded_a_dates,
             )
-            allocations = allocate_tasks_to_free_blocks(
-                tasks=tasks,
-                free_blocks=free_blocks,
-                today=self.target_date,
-                excluded_dates=excluded_a_dates,
+            allocations = self._build_allocations_for_date(
+                self.target_date, tasks
             )
             capacity_summary = build_capacity_summary(
                 free_blocks=free_blocks,
@@ -1508,7 +1505,7 @@ class DayView(QWidget):
                 self.tasks_table,
                 ),
                 self._build_update_task_dates_form(),
-                self._wrap_table("今日のA割当結果", self.allocations_table),
+                self._wrap_table("日別ガントからのA割当", self.allocations_table),
                 self._wrap_table(
                     "今日のB予定・fixed_time C",
                 self.events_table,
@@ -2373,30 +2370,12 @@ class DayView(QWidget):
     ) -> list[dict]:
         if list_schedule_exceptions_for_date(target_date):
             return []
-
-        excluded_a_dates = _exception_date_set(list_schedule_exceptions())
-        events = [
-            dict(event, source="event")
-            for event in list_events_by_date(target_date)
-            if event["type"] == "B"
+        task_ids = {int(task["id"]) for task in tasks}
+        return [
+            allocation
+            for allocation in list_daily_task_allocations(target_date)
+            if int(allocation["a_task_id"]) in task_ids
         ]
-        routine_events = list_routine_events_for_date(target_date)
-        fixed_time_routines = [
-            event for event in routine_events
-            if event.get("mode") == "fixed_time"
-        ]
-        scheduled_events = sorted(
-            events + fixed_time_routines,
-            key=lambda event: (str(event.get("start_dt", "")), _event_display_id(event)),
-        )
-        busy_blocks = build_busy_blocks(scheduled_events)
-        free_blocks = build_free_blocks(target_date, busy_blocks)
-        return allocate_tasks_to_free_blocks(
-            tasks=tasks,
-            free_blocks=free_blocks,
-            today=target_date,
-            excluded_dates=excluded_a_dates,
-        )
 
     def _confirm_delete(self, target: str) -> bool:
         result = QMessageBox.question(

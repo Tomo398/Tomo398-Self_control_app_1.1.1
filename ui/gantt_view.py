@@ -3,7 +3,7 @@ from __future__ import annotations
 import calendar
 from datetime import date, timedelta
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QTime, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QComboBox,
@@ -20,21 +20,26 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
+    QTimeEdit,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from data.db import (
+    delete_daily_task_allocation,
     delete_task_stage,
+    insert_daily_task_allocation,
     insert_task_stage,
     list_a_tasks,
+    list_daily_task_allocations,
     list_task_stages,
+    update_daily_task_allocation,
     update_task_stage,
 )
 
 
-SCALE_BY_LABEL = {"月": "monthly", "年": "yearly"}
+SCALE_BY_LABEL = {"日": "daily", "月": "monthly", "年": "yearly"}
 TASK_COLORS = [
     ("#2563EB", "#60A5FA"),
     ("#059669", "#34D399"),
@@ -45,9 +50,12 @@ TASK_COLORS = [
     ("#C026D3", "#E879F9"),
     ("#4D7C0F", "#A3E635"),
 ]
+DAILY_ALLOCATION_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 
 
 def period_bounds(scale: str, anchor: date) -> tuple[date, date]:
+    if scale == "daily":
+        return anchor, anchor
     if scale == "monthly":
         start = anchor.replace(day=1)
         return start, anchor.replace(day=calendar.monthrange(anchor.year, anchor.month)[1])
@@ -72,6 +80,8 @@ def timeline_slots(scale: str, anchor: date) -> list[tuple[date, date, str]]:
 
 
 def task_scales_for_view(scale: str) -> set[str]:
+    if scale == "daily":
+        return {"weekly", "monthly", "other"}
     if scale == "monthly":
         return {"weekly", "monthly"}
     if scale == "yearly":
@@ -103,17 +113,28 @@ def stages_overlapping_range(
     return overlapping
 
 
+def allocation_overlaps_hour(allocation: dict, hour: int) -> bool:
+    slot_start = f"{hour:02d}:00"
+    slot_end = f"{hour + 1:02d}:00" if hour < 23 else "24:00"
+    return (
+        str(allocation["start_time"]) < slot_end
+        and str(allocation["end_time"]) > slot_start
+    )
+
+
 class GanttView(QWidget):
     """Calendar-style Gantt chart for weekly, monthly and yearly A tasks."""
 
     def __init__(self) -> None:
         super().__init__()
         self.selected_stage_id: int | None = None
+        self.selected_allocation_id: int | None = None
         self.tasks: list[dict] = []
         self.stages: list[dict] = []
+        self.daily_allocations: list[dict] = []
 
         self.scale_input = QComboBox()
-        self.scale_input.addItems(["月", "年"])
+        self.scale_input.addItems(["日", "月", "年"])
         self.anchor_input = QDateEdit(QDate.currentDate())
         self.anchor_input.setCalendarPopup(True)
         self.anchor_input.setDisplayFormat("yyyy-MM-dd")
@@ -166,6 +187,21 @@ class GanttView(QWidget):
         self.message_label = QLabel()
         self.message_label.setWordWrap(True)
 
+        self.daily_task_input = QComboBox()
+        self.daily_start_input = QTimeEdit(QTime(9, 0))
+        self.daily_start_input.setDisplayFormat("HH:mm")
+        self.daily_end_input = QTimeEdit(QTime(10, 0))
+        self.daily_end_input.setDisplayFormat("HH:mm")
+        self.daily_note_input = QLineEdit()
+        self.daily_add_button = QPushButton("日別割当を追加")
+        self.daily_update_button = QPushButton("選択割当を更新")
+        self.daily_delete_button = QPushButton("選択割当を削除")
+        self.daily_clear_button = QPushButton("入力をクリア")
+        self.daily_update_button.setEnabled(False)
+        self.daily_delete_button.setEnabled(False)
+        self.daily_message_label = QLabel()
+        self.daily_message_label.setWordWrap(True)
+
         self._build_layout()
         self._connect_signals()
         self.refresh()
@@ -200,6 +236,9 @@ class GanttView(QWidget):
 
         self.editor_group = QGroupBox("業務工程の追加・編集")
         editor_layout = QVBoxLayout(self.editor_group)
+        self.stage_editor_widget = QWidget()
+        stage_editor_layout = QVBoxLayout(self.stage_editor_widget)
+        stage_editor_layout.setContentsMargins(0, 0, 0, 0)
         form = QFormLayout()
         form.addRow("対象タスク", self.task_input)
         form.addRow("工程名", self.stage_title_input)
@@ -209,15 +248,39 @@ class GanttView(QWidget):
         dates.addWidget(self.stage_end_input)
         form.addRow("期間", dates)
         form.addRow("メモ", self.stage_note_input)
-        editor_layout.addLayout(form)
+        stage_editor_layout.addLayout(form)
         buttons = QHBoxLayout()
         buttons.addWidget(self.add_button)
         buttons.addWidget(self.update_button)
         buttons.addWidget(self.delete_button)
         buttons.addWidget(self.clear_button)
         buttons.addStretch()
-        editor_layout.addLayout(buttons)
-        editor_layout.addWidget(self.message_label)
+        stage_editor_layout.addLayout(buttons)
+        stage_editor_layout.addWidget(self.message_label)
+        editor_layout.addWidget(self.stage_editor_widget)
+
+        self.daily_editor_widget = QWidget()
+        daily_editor_layout = QVBoxLayout(self.daily_editor_widget)
+        daily_editor_layout.setContentsMargins(0, 0, 0, 0)
+        daily_form = QFormLayout()
+        daily_form.addRow("対象タスク", self.daily_task_input)
+        times = QHBoxLayout()
+        times.addWidget(self.daily_start_input)
+        times.addWidget(QLabel("～"))
+        times.addWidget(self.daily_end_input)
+        daily_form.addRow("割当時刻", times)
+        daily_form.addRow("メモ", self.daily_note_input)
+        daily_editor_layout.addLayout(daily_form)
+        daily_buttons = QHBoxLayout()
+        daily_buttons.addWidget(self.daily_add_button)
+        daily_buttons.addWidget(self.daily_update_button)
+        daily_buttons.addWidget(self.daily_delete_button)
+        daily_buttons.addWidget(self.daily_clear_button)
+        daily_buttons.addStretch()
+        daily_editor_layout.addLayout(daily_buttons)
+        daily_editor_layout.addWidget(self.daily_message_label)
+        self.daily_editor_widget.hide()
+        editor_layout.addWidget(self.daily_editor_widget)
         self.editor_group.setMaximumHeight(190)
         self.editor_group.hide()
         root.addWidget(self.editor_group)
@@ -230,17 +293,22 @@ class GanttView(QWidget):
         self.today_button.clicked.connect(lambda: self.anchor_input.setDate(QDate.currentDate()))
         self.refresh_button.clicked.connect(self.refresh)
         self.editor_toggle_button.toggled.connect(self._set_editor_visible)
-        self.table.itemClicked.connect(self._load_clicked_stage)
+        self.table.itemClicked.connect(self._load_clicked_record)
         self.task_input.currentIndexChanged.connect(self._apply_task_dates)
         self.add_button.clicked.connect(self._add_stage)
         self.update_button.clicked.connect(self._update_stage)
         self.delete_button.clicked.connect(self._delete_stage)
         self.clear_button.clicked.connect(self._clear_editor)
+        self.daily_add_button.clicked.connect(self._add_daily_allocation)
+        self.daily_update_button.clicked.connect(self._update_daily_allocation)
+        self.daily_delete_button.clicked.connect(self._delete_daily_allocation)
+        self.daily_clear_button.clicked.connect(self._clear_daily_editor)
 
     def _set_editor_visible(self, visible: bool) -> None:
         self.editor_group.setVisible(visible)
+        target = "日別割当" if self._scale() == "daily" else "工程編集"
         self.editor_toggle_button.setText(
-            "工程編集を閉じる" if visible else "工程編集を表示"
+            f"{target}を閉じる" if visible else f"{target}を表示"
         )
 
     def _scale(self) -> str:
@@ -253,7 +321,9 @@ class GanttView(QWidget):
     def _move_period(self, direction: int) -> None:
         current = self._anchor()
         scale = self._scale()
-        if scale == "monthly":
+        if scale == "daily":
+            moved = current + timedelta(days=direction)
+        elif scale == "monthly":
             month_index = current.year * 12 + current.month - 1 + direction
             year, month_zero = divmod(month_index, 12)
             moved = date(year, month_zero + 1, 1)
@@ -270,6 +340,12 @@ class GanttView(QWidget):
         self.tasks = [
             task for task in all_tasks if task["task_scale_label"] in accepted_scales
         ]
+        if scale == "daily":
+            anchor_text = anchor.isoformat()
+            self.tasks = [
+                task for task in self.tasks
+                if str(task["start_date"]) <= anchor_text <= str(task["deadline_date"])
+            ]
         task_ids = {int(task["id"]) for task in self.tasks}
         self.stages = [
             stage for stage in list_task_stages() if int(stage["a_task_id"]) in task_ids
@@ -281,9 +357,32 @@ class GanttView(QWidget):
             self.stage_note_input.clear()
             self.update_button.setEnabled(False)
             self.delete_button.setEnabled(False)
+        self.daily_allocations = (
+            list_daily_task_allocations(anchor.isoformat()) if scale == "daily" else []
+        )
+        visible_allocation_ids = {
+            int(allocation["id"]) for allocation in self.daily_allocations
+        }
+        if self.selected_allocation_id not in visible_allocation_ids:
+            self._clear_daily_editor()
         self._refill_task_input()
+        self._refill_daily_task_input()
         self._apply_task_dates()
-        if scale == "monthly":
+        self.stage_editor_widget.setVisible(scale != "daily")
+        self.daily_editor_widget.setVisible(scale == "daily")
+        self.editor_group.setTitle(
+            "日別Aタスク割当の追加・編集" if scale == "daily" else "業務工程の追加・編集"
+        )
+        self._set_editor_visible(self.editor_group.isVisible())
+        if scale == "daily":
+            self.month_calendar.hide()
+            self.table.show()
+            self._render_day_table(view_start)
+            self.hint_label.setText(
+                "週単位・月単位・その他のAタスクを時刻軸へ手動配置します。"
+                "ここで保存した時間割が日次管理のAタスク割当になります。"
+            )
+        elif scale == "monthly":
             self.month_calendar.show()
             self.table.hide()
             self._render_month_calendar(view_start, view_end)
@@ -321,6 +420,76 @@ class GanttView(QWidget):
         self.add_button.setEnabled(enabled)
         if not enabled:
             self.message_label.setText("この表示単位のAタスクがありません。先にAタスクを登録してください。")
+
+    def _refill_daily_task_input(self) -> None:
+        selected_id = self.daily_task_input.currentData()
+        self.daily_task_input.blockSignals(True)
+        self.daily_task_input.clear()
+        for task in self.tasks:
+            self.daily_task_input.addItem(str(task["title"]), int(task["id"]))
+        if selected_id is not None:
+            index = self.daily_task_input.findData(selected_id)
+            if index >= 0:
+                self.daily_task_input.setCurrentIndex(index)
+        self.daily_task_input.blockSignals(False)
+        enabled = self.daily_task_input.count() > 0
+        self.daily_add_button.setEnabled(enabled)
+        if not enabled and self._scale() == "daily":
+            self.daily_message_label.setText(
+                "この日に配置できる週単位・月単位・その他のAタスクがありません。"
+            )
+
+    def _render_day_table(self, target_date: date) -> None:
+        self.table.clear()
+        self.table.setRowCount(len(self.tasks))
+        self.table.setColumnCount(25)
+        self.table.setHorizontalHeaderLabels(
+            ["Aタスク"] + [f"{hour:02d}:00" for hour in range(24)]
+        )
+        allocations_by_task: dict[int, list[dict]] = {}
+        for allocation in self.daily_allocations:
+            allocations_by_task.setdefault(int(allocation["a_task_id"]), []).append(
+                allocation
+            )
+
+        for row, task in enumerate(self.tasks):
+            task_id = int(task["id"])
+            base_color = task_color(task_id)
+            title_item = QTableWidgetItem(str(task["title"]))
+            title_item.setBackground(QColor(base_color).lighter(185))
+            title_font = title_item.font()
+            title_font.setBold(True)
+            title_item.setFont(title_font)
+            self.table.setItem(row, 0, title_item)
+
+            task_allocations = allocations_by_task.get(task_id, [])
+            for hour in range(24):
+                item = QTableWidgetItem()
+                overlapping = [
+                    allocation for allocation in task_allocations
+                    if allocation_overlaps_hour(allocation, hour)
+                ]
+                if overlapping:
+                    allocation = overlapping[0]
+                    item.setBackground(QColor(base_color))
+                    item.setForeground(QColor("white"))
+                    if str(allocation["start_time"])[:2] == f"{hour:02d}":
+                        item.setText(
+                            f'{allocation["start_time"]}–{allocation["end_time"]}'
+                        )
+                    item.setToolTip(
+                        f'{task["title"]}\n{target_date.isoformat()} '
+                        f'{allocation["start_time"]} ～ {allocation["end_time"]}\n'
+                        f'{allocation.get("note", "")}'
+                    )
+                    item.setData(DAILY_ALLOCATION_ROLE, int(allocation["id"]))
+                self.table.setItem(row, hour + 1, item)
+
+        self.table.setColumnWidth(0, 220)
+        for column in range(1, 25):
+            self.table.setColumnWidth(column, 82)
+        for row in range(self.table.rowCount()):
+            self.table.setRowHeight(row, 42)
 
     def _render_month_calendar(self, view_start: date, view_end: date) -> None:
         weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(
@@ -537,10 +706,37 @@ class GanttView(QWidget):
         self.stage_start_input.setDate(QDate.fromString(task["start_date"], "yyyy-MM-dd"))
         self.stage_end_input.setDate(QDate.fromString(task["deadline_date"], "yyyy-MM-dd"))
 
-    def _load_clicked_stage(self, item: QTableWidgetItem) -> None:
+    def _load_clicked_record(self, item: QTableWidgetItem) -> None:
+        allocation_id = item.data(DAILY_ALLOCATION_ROLE)
+        if allocation_id is not None:
+            self._select_daily_allocation(int(allocation_id))
+            return
         stage_id = item.data(Qt.ItemDataRole.UserRole)
         if stage_id is not None:
             self._select_stage(int(stage_id))
+
+    def _select_daily_allocation(self, allocation_id: int) -> None:
+        allocation = next(
+            allocation for allocation in self.daily_allocations
+            if int(allocation["id"]) == allocation_id
+        )
+        self.editor_toggle_button.setChecked(True)
+        self.selected_allocation_id = allocation_id
+        self.daily_task_input.setCurrentIndex(
+            self.daily_task_input.findData(int(allocation["a_task_id"]))
+        )
+        self.daily_start_input.setTime(
+            QTime.fromString(str(allocation["start_time"]), "HH:mm")
+        )
+        self.daily_end_input.setTime(
+            QTime.fromString(str(allocation["end_time"]), "HH:mm")
+        )
+        self.daily_note_input.setText(str(allocation.get("note", "")))
+        self.daily_update_button.setEnabled(True)
+        self.daily_delete_button.setEnabled(True)
+        self.daily_message_label.setText(
+            f'「{allocation["title"]}」の割当を編集中です。'
+        )
 
     def _select_stage(self, stage_id: int) -> None:
         stage = next(stage for stage in self.stages if int(stage["id"]) == stage_id)
@@ -617,11 +813,81 @@ class GanttView(QWidget):
         self._apply_task_dates()
         self.message_label.clear()
 
+    def _daily_form_values(self) -> tuple[int, str, str, str, str]:
+        task_id = self.daily_task_input.currentData()
+        if task_id is None:
+            raise ValueError("対象タスクを選択してください")
+        return (
+            int(task_id),
+            self._anchor().isoformat(),
+            self.daily_start_input.time().toString("HH:mm"),
+            self.daily_end_input.time().toString("HH:mm"),
+            self.daily_note_input.text(),
+        )
+
+    def _add_daily_allocation(self) -> None:
+        try:
+            insert_daily_task_allocation(*self._daily_form_values())
+        except (ValueError, TypeError) as exc:
+            QMessageBox.warning(
+                self, "日別割当を追加できません", self._friendly_error(exc)
+            )
+            return
+        self._clear_daily_editor()
+        self.refresh()
+        self.daily_message_label.setText("日別Aタスク割当を追加しました。")
+
+    def _update_daily_allocation(self) -> None:
+        if self.selected_allocation_id is None:
+            return
+        try:
+            update_daily_task_allocation(
+                self.selected_allocation_id, *self._daily_form_values()
+            )
+        except (ValueError, TypeError) as exc:
+            QMessageBox.warning(
+                self, "日別割当を更新できません", self._friendly_error(exc)
+            )
+            return
+        self._clear_daily_editor()
+        self.refresh()
+        self.daily_message_label.setText("日別Aタスク割当を更新しました。")
+
+    def _delete_daily_allocation(self) -> None:
+        if self.selected_allocation_id is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "日別割当の削除",
+            "選択した日別Aタスク割当を削除しますか？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        delete_daily_task_allocation(self.selected_allocation_id)
+        self._clear_daily_editor()
+        self.refresh()
+        self.daily_message_label.setText("日別Aタスク割当を削除しました。")
+
+    def _clear_daily_editor(self) -> None:
+        self.selected_allocation_id = None
+        self.daily_start_input.setTime(QTime(9, 0))
+        self.daily_end_input.setTime(QTime(10, 0))
+        self.daily_note_input.clear()
+        self.daily_update_button.setEnabled(False)
+        self.daily_delete_button.setEnabled(False)
+        self.table.clearSelection()
+        self.daily_message_label.clear()
+
     @staticmethod
     def _friendly_error(exc: Exception) -> str:
         messages = {
             "title is required": "工程名を入力してください。",
             "start_date must be on or before end_date": "開始日は終了日以前にしてください。",
             "stage dates must be inside the A task date range": "工程期間は対象タスクの開始日から期限内にしてください。",
+            "start_time must be before end_time": "開始時刻は終了時刻より前にしてください。",
+            "daily allocation times must not overlap": "同じ日のAタスク割当と時刻が重複しています。",
+            "allocation date must be inside the A task date range": "割当日は対象タスクの期間内にしてください。",
+            "yearly tasks cannot use daily allocations": "年単位タスクは日別割当の対象外です。",
         }
         return messages.get(str(exc), str(exc))
