@@ -7,6 +7,7 @@ from ui.gantt_view import (
     daily_time_header_labels,
     daily_fixed_timeline_items,
     format_task_time_memo,
+    calendar_markers_for_date,
     period_bounds,
     stages_overlapping_range,
     task_color,
@@ -31,6 +32,55 @@ def test_task_time_memo_format_is_visible_in_stage_editor() -> None:
         "1工程辺り時間: 45分\n"
         "総工程目安時間: 100分"
     )
+
+
+def test_calendar_markers_show_b_event_and_exception_details() -> None:
+    events = [
+        {
+            "type": "B",
+            "title": "Meeting",
+            "start_dt": "2026-08-03T10:00:00",
+            "end_dt": "2026-08-03T11:30:00",
+            "note": "Room A",
+        },
+        {
+            "type": "C",
+            "title": "Not shown",
+            "start_dt": "2026-08-04T09:00:00",
+            "end_dt": "2026-08-04T10:00:00",
+        },
+    ]
+    exceptions = [
+        {
+            "title": "Vacation",
+            "start_date": "2026-08-10",
+            "end_date": "2026-08-12",
+            "note": "No regular planning",
+        }
+    ]
+
+    event_markers = calendar_markers_for_date(date(2026, 8, 3), events, exceptions)
+    exception_markers = calendar_markers_for_date(
+        date(2026, 8, 11), events, exceptions
+    )
+
+    assert event_markers == [
+        {
+            "kind": "B",
+            "color": "#EA580C",
+            "tooltip": "B予定\n時間帯: 10:00～11:30\n内容: Meeting\nメモ: Room A",
+        }
+    ]
+    assert exception_markers == [
+        {
+            "kind": "exception",
+            "color": "#DC2626",
+            "tooltip": (
+                "例外日\n時間帯: 終日\n内容: Vacation\n"
+                "期間: 2026-08-10 ～ 2026-08-12\nメモ: No regular planning"
+            ),
+        }
+    ]
 
 
 def test_month_period_handles_leap_year() -> None:

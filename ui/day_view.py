@@ -447,6 +447,7 @@ class DayView(QWidget):
             ("Cタスク", "c_task"),
             ("固定時刻", "fixed_time"),
             ("固定使用時間", "duration_only"),
+            ("例外日", "exception_day"),
         ]
         for label, guide_key in guide_items:
             button = QPushButton(label)
@@ -480,6 +481,11 @@ class DayView(QWidget):
             "duration_only": (
                 "固定使用時間：実施時刻は決めず、1日に必要な時間だけを確保するCタスクです。"
                 "日別ガントには固定バーを出さず、実質作業可能時間から所要時間を差し引きます。"
+            ),
+            "exception_day": (
+                "例外日：旅行・休暇・体調不良など、通常の予定作成や通知を行わない日です。"
+                "開始日から終了日までを登録すると、その期間は通常のA/B/C計算から除外され、"
+                "日単位ガント未入力の定期通知も行いません。"
             ),
         }
         self.input_guide_label.setText(descriptions.get(guide_key, ""))
@@ -1590,11 +1596,19 @@ class DayView(QWidget):
         group = QGroupBox("例外日追加")
         form = QFormLayout(group)
 
+        explanation = QLabel(
+            "旅行・休暇・体調不良など、通常の予定作成や通知を行わない期間を登録します。"
+            "登録期間は通常のA/B/C計算から除外されます。"
+        )
+        explanation.setWordWrap(True)
+        explanation.setStyleSheet("color: #475569; padding: 2px 0 6px 0;")
+
         self.exception_title_input.setPlaceholderText("例: 旅行")
         self.exception_start_input.setPlaceholderText("YYYY-MM-DD")
         self.exception_end_input.setPlaceholderText("YYYY-MM-DD")
         self.exception_note_input.setPlaceholderText("例: 通常のA/B/C計算から外す")
 
+        form.addRow(explanation)
         form.addRow("タイトル", self.exception_title_input)
         form.addRow("開始日", self.exception_start_input)
         form.addRow("終了日", self.exception_end_input)

@@ -1584,6 +1584,37 @@ def list_events_by_date(
         return [dict(r) for r in rows]
     finally:
         conn.close()
+
+
+def list_events_between(
+    start_date: str,
+    end_date: str,
+    db_path: Path = DEFAULT_DB_PATH,
+) -> list[dict]:
+    """Return B/C events whose time range overlaps the requested date range."""
+    normalized_start = date.fromisoformat(start_date).isoformat()
+    normalized_end = date.fromisoformat(end_date).isoformat()
+    if normalized_start > normalized_end:
+        raise ValueError("start_date must be on or before end_date")
+
+    range_start = f"{normalized_start}T00:00:00"
+    range_end = f"{normalized_end}T23:59:59"
+    conn = connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT id, type, title, start_dt, end_dt, remind_start, remind_end, note
+            FROM events
+            WHERE start_dt <= ? AND end_dt >= ?
+            ORDER BY start_dt ASC, id ASC
+            """,
+            (range_end, range_start),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
 #重複タスク削除機能
 def delete_a_task(
     a_task_id: int,

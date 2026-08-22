@@ -34,7 +34,9 @@ from data.db import (
     list_a_tasks,
     list_daily_task_allocations,
     list_events_by_date,
+    list_events_between,
     list_routine_events_for_date,
+    list_schedule_exceptions,
     list_task_stages,
     update_daily_task_allocation,
     update_task_stage,
@@ -66,6 +68,61 @@ def format_task_time_memo(task: dict | None) -> str:
         f"1工程辺り時間: {int(task.get('minutes_per_stage', 0))}分\n"
         f"総工程目安時間: {int(task.get('estimated_stage_minutes', 0))}分"
     )
+
+
+def calendar_markers_for_date(
+    current: date,
+    events: list[dict],
+    exceptions: list[dict],
+) -> list[dict[str, str]]:
+    markers: list[dict[str, str]] = []
+    day_start = datetime.combine(current, time.min)
+    day_end = day_start + timedelta(days=1)
+    for event in events:
+        if str(event.get("type", "")) != "B":
+            continue
+        try:
+            start = datetime.fromisoformat(str(event["start_dt"]))
+            end = datetime.fromisoformat(str(event["end_dt"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if start >= day_end or end <= day_start:
+            continue
+        if start.date() == end.date():
+            period = f"{start:%H:%M}～{end:%H:%M}"
+        else:
+            period = (
+                f"{start.month}/{start.day} {start:%H:%M}～"
+                f"{end.month}/{end.day} {end:%H:%M}"
+            )
+        title = str(event.get("title", "")).strip() or "名称なし"
+        note = str(event.get("note", "")).strip()
+        tooltip = f"B予定\n時間帯: {period}\n内容: {title}"
+        if note:
+            tooltip += f"\nメモ: {note}"
+        markers.append({"kind": "B", "color": "#EA580C", "tooltip": tooltip})
+
+    for exception in exceptions:
+        start_text = str(exception.get("start_date", ""))
+        end_text = str(exception.get("end_date", ""))
+        try:
+            start = date.fromisoformat(start_text)
+            end = date.fromisoformat(end_text)
+        except ValueError:
+            continue
+        if not start <= current <= end:
+            continue
+        title = str(exception.get("title", "")).strip() or "名称なし"
+        note = str(exception.get("note", "")).strip()
+        tooltip = f"例外日\n時間帯: 終日\n内容: {title}"
+        if start != end:
+            tooltip += f"\n期間: {start_text} ～ {end_text}"
+        if note:
+            tooltip += f"\nメモ: {note}"
+        markers.append(
+            {"kind": "exception", "color": "#DC2626", "tooltip": tooltip}
+        )
+    return markers
 
 
 def period_bounds(scale: str, anchor: date) -> tuple[date, date]:
@@ -256,6 +313,8 @@ class GanttView(QWidget):
         self.stages: list[dict] = []
         self.daily_allocations: list[dict] = []
         self.daily_fixed_items: list[dict] = []
+        self.monthly_events: list[dict] = []
+        self.monthly_exceptions: list[dict] = []
 
         self.scale_input = QComboBox()
         self.scale_input.addItems(["日", "月", "年"])
@@ -289,6 +348,8 @@ class GanttView(QWidget):
             "QTableWidget::item { background: white; }"
             "QHeaderView::section { background: white; color: #0F172A; "
             "border: 1px solid #CBD5E1; font-weight: 700; }"
+            "QToolTip { background-color: #0F172A; color: #FFFFFF; "
+            "border: 1px solid #020617; padding: 6px; }"
         )
 
         self.table = QTableWidget()
@@ -359,7 +420,11 @@ class GanttView(QWidget):
         root.addLayout(controls)
 
         self.hint_label = QLabel()
-        self.hint_label.setStyleSheet("color: #475569; padding: 2px 0 6px 0;")
+        self.hint_label.setWordWrap(True)
+        self.hint_label.setStyleSheet(
+            "color: #0F172A; background: #E2E8F0; font-weight: 600; "
+            "border: 1px solid #94A3B8; border-radius: 5px; padding: 7px;"
+        )
         root.addWidget(self.hint_label)
         root.addWidget(self.month_calendar, 1)
         root.addWidget(self.table, 1)
@@ -496,6 +561,19 @@ class GanttView(QWidget):
             if scale == "daily"
             else []
         )
+        if scale == "monthly":
+            self.monthly_events = list_events_between(
+                view_start.isoformat(), view_end.isoformat()
+            )
+            self.monthly_exceptions = [
+                exception
+                for exception in list_schedule_exceptions()
+                if str(exception["start_date"]) <= view_end.isoformat()
+                and str(exception["end_date"]) >= view_start.isoformat()
+            ]
+        else:
+            self.monthly_events = []
+            self.monthly_exceptions = []
         visible_allocation_ids = {
             int(allocation["id"]) for allocation in self.daily_allocations
         }
@@ -527,6 +605,8 @@ class GanttView(QWidget):
             self.hint_label.setText(
                 "週単位・月単位タスクを1タスク1段の色付きバーで表示し、"
                 "工程名はバー内へ直接記載します。工程名をクリックすると編集できます。"
+                "カレンダー内のオレンジ点はB予定、赤い点は例外日です。"
+                "点にカーソルを合わせると時間帯と内容を確認できます。"
             )
         else:
             self.month_calendar.hide()
@@ -766,7 +846,36 @@ class GanttView(QWidget):
                         else:
                             layout.addWidget(self._calendar_spacer())
                 layout.addStretch()
+                if current.month == self._anchor().month:
+                    markers = calendar_markers_for_date(
+                        current,
+                        self.monthly_events,
+                        self.monthly_exceptions,
+                    )
+                    if markers:
+                        marker_container = QWidget()
+                        marker_layout = QHBoxLayout(marker_container)
+                        marker_layout.setContentsMargins(0, 0, 0, 0)
+                        marker_layout.setSpacing(3)
+                        for marker in markers:
+                            marker_layout.addWidget(self._calendar_marker(marker))
+                        marker_layout.addStretch(1)
+                        layout.addWidget(marker_container)
                 self.month_calendar.setCellWidget(row, column, cell)
+
+    @staticmethod
+    def _calendar_marker(marker: dict[str, str]) -> QToolButton:
+        dot = QToolButton()
+        dot.setFixedSize(13, 13)
+        dot.setToolTip(marker["tooltip"])
+        dot.setStyleSheet(
+            f"QToolButton {{ background: {marker['color']}; border: none; "
+            "border-radius: 6px; padding: 0; }}"
+            "QToolButton:hover { border: 2px solid #0F172A; }"
+            "QToolTip { background-color: #0F172A; color: #FFFFFF; "
+            "border: 1px solid #020617; padding: 6px; }"
+        )
+        return dot
 
     def _calendar_bar(
         self,
