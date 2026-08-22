@@ -6,6 +6,7 @@ from ui.day_view import (
     _normalize_b_event_reminder_minutes,
     _split_expired_tasks_for_results,
     _tasks_for_day,
+    _tasks_past_target_period,
     _task_total_minutes_for_input,
     _task_progress_values,
     _tasks_at_least_25_percent_over_estimate,
@@ -60,6 +61,17 @@ def test_progress_plot_builds_hoverable_task_points_and_stacks_nearby_values() -
     ]
     assert points[0]["start_date"] == "2026-08-01"
     assert points[0]["deadline_date"] == "2026-08-10"
+
+
+def test_results_plot_only_uses_tasks_past_their_target_period() -> None:
+    tasks = [
+        {"id": 1, "deadline_date": "2026-08-19"},
+        {"id": 2, "deadline_date": "2026-08-20"},
+        {"id": 3, "deadline_date": "2026-08-21"},
+        {"id": 4, "deadline_date": "invalid"},
+    ]
+
+    assert _tasks_past_target_period(tasks, "2026-08-20") == [tasks[0]]
 
 
 def test_display_period_filter_includes_overlapping_date_ranges() -> None:

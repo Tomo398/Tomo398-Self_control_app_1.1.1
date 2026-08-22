@@ -18,7 +18,7 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("Selfcontrol Planner")
-        self.resize(1200, 820)
+        self.resize(1200, 900)
         self.tabs = QTabWidget()
         self.day_view = DayView()
         self.gantt_view = GanttView()

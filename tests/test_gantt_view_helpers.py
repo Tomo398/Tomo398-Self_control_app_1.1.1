@@ -1,6 +1,12 @@
 from datetime import date
 
-from ui.gantt_view import period_bounds, task_color, task_scales_for_view, timeline_slots
+from ui.gantt_view import (
+    period_bounds,
+    stages_overlapping_range,
+    task_color,
+    task_scales_for_view,
+    timeline_slots,
+)
 
 
 def test_month_period_handles_leap_year() -> None:
@@ -27,3 +33,15 @@ def test_each_task_gets_a_stable_color_pair() -> None:
     assert task_color(1) != task_color(2)
     assert task_color(1) != task_color(1, child=True)
     assert task_color(1) == task_color(1)
+
+
+def test_stages_are_written_into_the_overlapping_task_bar_segment() -> None:
+    stages = [
+        {"id": 1, "start_date": "2026-08-01", "end_date": "2026-08-10"},
+        {"id": 2, "start_date": "2026-08-11", "end_date": "2026-08-20"},
+        {"id": 3, "start_date": "invalid", "end_date": "2026-08-20"},
+    ]
+
+    assert stages_overlapping_range(
+        stages, date(2026, 8, 10), date(2026, 8, 11)
+    ) == stages[:2]

@@ -85,6 +85,24 @@ def task_color(task_id: int, child: bool = False) -> str:
     return pair[1 if child else 0]
 
 
+def stages_overlapping_range(
+    stages: list[dict],
+    range_start: date,
+    range_end: date,
+) -> list[dict]:
+    """Return stages that should be written inside a task bar segment."""
+    overlapping = []
+    for stage in stages:
+        try:
+            stage_start = date.fromisoformat(str(stage["start_date"]))
+            stage_end = date.fromisoformat(str(stage["end_date"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if stage_start <= range_end and stage_end >= range_start:
+            overlapping.append(stage)
+    return overlapping
+
+
 class GanttView(QWidget):
     """Calendar-style Gantt chart for weekly, monthly and yearly A tasks."""
 
@@ -93,7 +111,6 @@ class GanttView(QWidget):
         self.selected_stage_id: int | None = None
         self.tasks: list[dict] = []
         self.stages: list[dict] = []
-        self.stage_id_by_row: dict[int, int] = {}
 
         self.scale_input = QComboBox()
         self.scale_input.addItems(["月", "年"])
@@ -104,6 +121,8 @@ class GanttView(QWidget):
         self.today_button = QPushButton("今日")
         self.next_button = QPushButton("次へ ▶")
         self.refresh_button = QPushButton("更新")
+        self.editor_toggle_button = QPushButton("工程編集を表示")
+        self.editor_toggle_button.setCheckable(True)
         self.period_label = QLabel()
 
         self.month_calendar = QTableWidget()
@@ -168,6 +187,7 @@ class GanttView(QWidget):
         controls.addWidget(QLabel("基準日:"))
         controls.addWidget(self.anchor_input)
         controls.addWidget(self.refresh_button)
+        controls.addWidget(self.editor_toggle_button)
         controls.addStretch()
         controls.addWidget(self.period_label)
         root.addLayout(controls)
@@ -178,8 +198,8 @@ class GanttView(QWidget):
         root.addWidget(self.month_calendar, 1)
         root.addWidget(self.table, 1)
 
-        editor_group = QGroupBox("業務工程の追加・編集")
-        editor_layout = QVBoxLayout(editor_group)
+        self.editor_group = QGroupBox("業務工程の追加・編集")
+        editor_layout = QVBoxLayout(self.editor_group)
         form = QFormLayout()
         form.addRow("対象タスク", self.task_input)
         form.addRow("工程名", self.stage_title_input)
@@ -198,8 +218,9 @@ class GanttView(QWidget):
         buttons.addStretch()
         editor_layout.addLayout(buttons)
         editor_layout.addWidget(self.message_label)
-        editor_group.setMaximumHeight(190)
-        root.addWidget(editor_group)
+        self.editor_group.setMaximumHeight(190)
+        self.editor_group.hide()
+        root.addWidget(self.editor_group)
 
     def _connect_signals(self) -> None:
         self.scale_input.currentTextChanged.connect(self.refresh)
@@ -208,12 +229,19 @@ class GanttView(QWidget):
         self.next_button.clicked.connect(lambda: self._move_period(1))
         self.today_button.clicked.connect(lambda: self.anchor_input.setDate(QDate.currentDate()))
         self.refresh_button.clicked.connect(self.refresh)
-        self.table.itemSelectionChanged.connect(self._load_selected_stage)
+        self.editor_toggle_button.toggled.connect(self._set_editor_visible)
+        self.table.itemClicked.connect(self._load_clicked_stage)
         self.task_input.currentIndexChanged.connect(self._apply_task_dates)
         self.add_button.clicked.connect(self._add_stage)
         self.update_button.clicked.connect(self._update_stage)
         self.delete_button.clicked.connect(self._delete_stage)
         self.clear_button.clicked.connect(self._clear_editor)
+
+    def _set_editor_visible(self, visible: bool) -> None:
+        self.editor_group.setVisible(visible)
+        self.editor_toggle_button.setText(
+            "工程編集を閉じる" if visible else "工程編集を表示"
+        )
 
     def _scale(self) -> str:
         return SCALE_BY_LABEL[self.scale_input.currentText()]
@@ -260,15 +288,15 @@ class GanttView(QWidget):
             self.table.hide()
             self._render_month_calendar(view_start, view_end)
             self.hint_label.setText(
-                "週単位・月単位タスクを日付マス内のバーで表示します。"
-                "色付きの子工程をクリックすると下のフォームで編集できます。"
+                "週単位・月単位タスクを1タスク1段の色付きバーで表示し、"
+                "工程名はバー内へ直接記載します。工程名をクリックすると編集できます。"
             )
         else:
             self.month_calendar.hide()
             self.table.show()
             self._render_year_table(view_start, view_end)
             self.hint_label.setText(
-                "年単位タスクだけを、1月から12月の横長ガントチャートで表示します。"
+                "年単位タスクを1タスク1段で表示し、工程名はタスクバー内へ直接記載します。"
             )
         self.period_label.setText(
             f"{view_start.isoformat()} ～ {view_end.isoformat()} / "
@@ -349,39 +377,44 @@ class GanttView(QWidget):
                         task_id = int(task["id"])
                         base_color = task_color(task_id)
                         if task_start <= current <= task_end:
+                            active_stages = stages_overlapping_range(
+                                stages_by_task.get(task_id, []), current, current
+                            )
+                            stage_titles = [str(stage["title"]) for stage in active_stages]
+                            title = " / ".join(stage_titles) if stage_titles else str(task["title"])
+                            show_title = (
+                                current == task_start
+                                or current.weekday() == 0
+                                or current.day == 1
+                                or any(
+                                    str(stage["start_date"]) == current.isoformat()
+                                    for stage in active_stages
+                                )
+                            )
+                            stage_details = "\n".join(
+                                f'{stage["title"]}: {stage["start_date"]} ～ {stage["end_date"]}'
+                                for stage in active_stages
+                            )
+                            tooltip = (
+                                f'{task["title"]}\n{task["start_date"]} ～ {task["deadline_date"]}'
+                            )
+                            if stage_details:
+                                tooltip += f"\n工程: {stage_details}"
                             layout.addWidget(
                                 self._calendar_bar(
                                     current,
                                     task_start,
                                     task_end,
-                                    str(task["title"]),
+                                    title,
                                     base_color,
-                                    None,
-                                    f'{task["title"]}\n{task["start_date"]} ～ {task["deadline_date"]}',
+                                    int(active_stages[0]["id"]) if active_stages else None,
+                                    tooltip,
                                     bold=True,
+                                    show_title=show_title,
                                 )
                             )
                         else:
                             layout.addWidget(self._calendar_spacer())
-                        for stage in stages_by_task.get(task_id, []):
-                            stage_start = date.fromisoformat(stage["start_date"])
-                            stage_end = date.fromisoformat(stage["end_date"])
-                            if stage_start <= current <= stage_end:
-                                layout.addWidget(
-                                    self._calendar_bar(
-                                        current,
-                                        stage_start,
-                                        stage_end,
-                                        str(stage["title"]),
-                                        task_color(task_id, child=True),
-                                        int(stage["id"]),
-                                        f'{task["title"]} ＞ {stage["title"]}\n'
-                                        f'{stage["start_date"]} ～ {stage["end_date"]}\n'
-                                        f'{stage["note"]}',
-                                    )
-                                )
-                            else:
-                                layout.addWidget(self._calendar_spacer())
                 layout.addStretch()
                 self.month_calendar.setCellWidget(row, column, cell)
 
@@ -395,12 +428,14 @@ class GanttView(QWidget):
         stage_id: int | None,
         tooltip: str,
         bold: bool = False,
+        show_title: bool | None = None,
     ) -> QToolButton:
         bar = QToolButton()
-        show_title = current == range_start or current.weekday() == 0 or current.day == 1
-        bar.setText(("■ " if bold else "") + title if show_title else " ")
+        if show_title is None:
+            show_title = current == range_start or current.weekday() == 0 or current.day == 1
+        bar.setText(title if show_title else " ")
         bar.setToolTip(tooltip)
-        bar.setFixedHeight(18)
+        bar.setFixedHeight(20)
         bar.setMinimumWidth(20)
         bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         left_radius = 7 if current == range_start or current.weekday() == 0 else 1
@@ -410,7 +445,7 @@ class GanttView(QWidget):
             f"QToolButton {{ background: {color}; color: white; border: none; "
             f"border-top-left-radius: {left_radius}px; border-bottom-left-radius: {left_radius}px; "
             f"border-top-right-radius: {right_radius}px; border-bottom-right-radius: {right_radius}px; "
-            f"font-weight: {weight}; font-size: 9px; text-align: left; padding: 0 3px; }}"
+            f"font-weight: {weight}; font-size: 10px; text-align: left; padding: 0 3px; }}"
             f"QToolButton:hover {{ border: 2px solid #0F172A; }}"
         )
         if stage_id is not None:
@@ -420,7 +455,7 @@ class GanttView(QWidget):
     @staticmethod
     def _calendar_spacer() -> QWidget:
         spacer = QWidget()
-        spacer.setFixedHeight(18)
+        spacer.setFixedHeight(20)
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         return spacer
 
@@ -431,44 +466,32 @@ class GanttView(QWidget):
             if task["start_date"] <= view_end.isoformat()
             and task["deadline_date"] >= view_start.isoformat()
         ]
-        rows: list[tuple[str, dict]] = []
-        for task in visible_tasks:
-            rows.append(("task", task))
-            rows.extend(
-                ("stage", stage)
-                for stage in self.stages
-                if int(stage["a_task_id"]) == int(task["id"])
-            )
-
         self.table.clear()
-        self.table.setRowCount(len(rows))
+        self.table.setRowCount(len(visible_tasks))
         self.table.setColumnCount(2 + len(slots))
         self.table.setHorizontalHeaderLabels(
-            ["タスク / 業務工程", "期間"] + [slot[2] for slot in slots]
+            ["タスク", "期間"] + [slot[2] for slot in slots]
         )
-        self.stage_id_by_row.clear()
         today = date.today()
-        for row, (kind, record) in enumerate(rows):
-            is_task = kind == "task"
-            name = str(record["title"])
-            title_item = QTableWidgetItem(("▼ " if is_task else "    └ ") + name)
-            if is_task:
-                base_color = task_color(int(record["id"]))
-                title_item.setBackground(QColor(base_color).lighter(185))
-                font = title_item.font()
-                font.setBold(True)
-                title_item.setFont(font)
-                start_text, end_text = record["start_date"], record["deadline_date"]
-                bar_color = QColor(base_color)
-            else:
-                self.stage_id_by_row[row] = int(record["id"])
-                start_text, end_text = record["start_date"], record["end_date"]
-                bar_color = QColor(task_color(int(record["a_task_id"]), child=True))
-                title_item.setToolTip(str(record.get("note", "")))
+        for row, task in enumerate(visible_tasks):
+            task_id = int(task["id"])
+            name = str(task["title"])
+            base_color = task_color(task_id)
+            bar_color = QColor(base_color)
+            title_item = QTableWidgetItem(name)
+            title_item.setBackground(QColor(base_color).lighter(185))
+            font = title_item.font()
+            font.setBold(True)
+            title_item.setFont(font)
+            start_text, end_text = task["start_date"], task["deadline_date"]
             self.table.setItem(row, 0, title_item)
             self.table.setItem(row, 1, QTableWidgetItem(f"{start_text}\n～ {end_text}"))
             range_start = date.fromisoformat(start_text)
             range_end = date.fromisoformat(end_text)
+            task_stages = [
+                stage for stage in self.stages
+                if int(stage["a_task_id"]) == task_id
+            ]
             for offset, (slot_start, slot_end, _label) in enumerate(slots, start=2):
                 item = QTableWidgetItem()
                 if slot_start <= today <= slot_end:
@@ -477,10 +500,23 @@ class GanttView(QWidget):
                     item.setBackground(QColor("#F8FAFC"))
                 if range_start <= slot_end and range_end >= slot_start:
                     item.setBackground(bar_color)
-                    if slot_start <= range_start <= slot_end:
-                        item.setText("◆" if is_task else name)
-                        item.setForeground(QColor("white"))
-                        item.setToolTip(f"{name}\n{start_text} ～ {end_text}")
+                    active_stages = stages_overlapping_range(
+                        task_stages, slot_start, slot_end
+                    )
+                    if active_stages:
+                        item.setText(" / ".join(str(stage["title"]) for stage in active_stages))
+                        item.setData(Qt.ItemDataRole.UserRole, int(active_stages[0]["id"]))
+                    elif slot_start <= range_start <= slot_end:
+                        item.setText(name)
+                    item.setForeground(QColor("white"))
+                    stage_details = "\n".join(
+                        f'{stage["title"]}: {stage["start_date"]} ～ {stage["end_date"]}'
+                        for stage in active_stages
+                    )
+                    tooltip = f"{name}\n{start_text} ～ {end_text}"
+                    if stage_details:
+                        tooltip += f"\n工程: {stage_details}"
+                    item.setToolTip(tooltip)
                 self.table.setItem(row, offset, item)
 
         self.table.setColumnWidth(0, 220)
@@ -501,15 +537,14 @@ class GanttView(QWidget):
         self.stage_start_input.setDate(QDate.fromString(task["start_date"], "yyyy-MM-dd"))
         self.stage_end_input.setDate(QDate.fromString(task["deadline_date"], "yyyy-MM-dd"))
 
-    def _load_selected_stage(self) -> None:
-        row = self.table.currentRow()
-        stage_id = self.stage_id_by_row.get(row)
-        if stage_id is None:
-            return
-        self._select_stage(stage_id)
+    def _load_clicked_stage(self, item: QTableWidgetItem) -> None:
+        stage_id = item.data(Qt.ItemDataRole.UserRole)
+        if stage_id is not None:
+            self._select_stage(int(stage_id))
 
     def _select_stage(self, stage_id: int) -> None:
         stage = next(stage for stage in self.stages if int(stage["id"]) == stage_id)
+        self.editor_toggle_button.setChecked(True)
         self.selected_stage_id = stage_id
         self.task_input.setCurrentIndex(self.task_input.findData(int(stage["a_task_id"])))
         self.stage_title_input.setText(str(stage["title"]))

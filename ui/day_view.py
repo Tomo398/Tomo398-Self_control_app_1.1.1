@@ -385,6 +385,7 @@ class DayView(QWidget):
         group = QGroupBox("Aタスクの想定時間に対する実績進捗分布")
         layout = QVBoxLayout(group)
         description = QLabel(
+            "対象期間を終了したAタスクだけを表示します。"
             "各点はAタスクです。10%幅の進捗帯ごとに縦方向へ積み上げています。"
             "点にカーソルを合わせると、対象期間とタスク名を確認できます。"
         )
@@ -473,7 +474,10 @@ class DayView(QWidget):
             result_overrun_tasks = _tasks_at_least_25_percent_over_estimate(
                 active_tasks + completed_tasks
             )
-            progress_plot_tasks = active_tasks + completed_tasks
+            progress_plot_tasks = _tasks_past_target_period(
+                active_tasks + completed_tasks,
+                self.target_date,
+            )
             tasks, loggable_tasks = _tasks_for_day(
                 unfinished_active_tasks,
                 self.target_date,
@@ -2951,6 +2955,20 @@ def _tasks_available_on_date(tasks: list[dict], target_date: str) -> list[dict]:
         for task in tasks
         if str(task["deadline_date"]) >= target_date
     ]
+
+
+def _tasks_past_target_period(tasks: list[dict], target_date: str) -> list[dict]:
+    """Return tasks whose inclusive target period has already ended."""
+    target = date.fromisoformat(target_date)
+    filtered = []
+    for task in tasks:
+        try:
+            deadline = date.fromisoformat(str(task["deadline_date"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if deadline < target:
+            filtered.append(task)
+    return filtered
 
 
 def _filter_items_overlapping_period(

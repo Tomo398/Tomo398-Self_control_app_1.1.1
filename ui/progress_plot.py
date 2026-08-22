@@ -70,7 +70,7 @@ class ProgressPlot(QWidget):
             painter.drawText(
                 self.rect(),
                 Qt.AlignmentFlag.AlignCenter,
-                "表示できる想定時間付きAタスクがありません",
+                "対象期間を終了した想定時間付きAタスクがありません",
             )
             return
 
