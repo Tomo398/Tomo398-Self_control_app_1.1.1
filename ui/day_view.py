@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QFrame,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -90,6 +91,7 @@ TASK_SCALE_LABELS = {
 
 class DayView(QWidget):
     reminder_triggered = Signal(str)
+    gantt_requested = Signal()
 
     def __init__(self, target_date: str | None = None) -> None:
         super().__init__()
@@ -225,6 +227,26 @@ class DayView(QWidget):
         self.delete_tasks_summary_label = QLabel()
         self.delete_tasks_summary_label.setWordWrap(True)
         self.progress_plot = ProgressPlot()
+        self.dashboard_date_label = QLabel()
+        self.dashboard_date_label.setStyleSheet(
+            "font-size: 22px; font-weight: 700; color: #0F172A;"
+        )
+        self.dashboard_plan_value = QLabel("0件")
+        self.dashboard_events_value = QLabel("0件")
+        self.dashboard_logs_value = QLabel("0分")
+        self.dashboard_alerts_value = QLabel("なし")
+        self.dashboard_alert_label = QLabel("注意事項はありません")
+        self.dashboard_alert_label.setWordWrap(True)
+        self.dashboard_gantt_button = QPushButton("日別ガントを編集")
+        self.dashboard_log_button = QPushButton("実績ログを入力")
+        self.dashboard_gantt_button.setStyleSheet(
+            "QPushButton { background: #2563EB; color: white; font-weight: 700; "
+            "padding: 8px 18px; border-radius: 6px; }"
+        )
+        self.dashboard_log_button.setStyleSheet(
+            "QPushButton { background: #059669; color: white; font-weight: 700; "
+            "padding: 8px 18px; border-radius: 6px; }"
+        )
 
         self.events_table = self._create_table(["ID", "種別", "タイトル", "開始", "終了", "メモ"])
         self.schedule_overview_table = self._create_table(
@@ -279,6 +301,7 @@ class DayView(QWidget):
         )
         self.candidates_table.setColumnHidden(0, True)
         self.daily_logs_table.setColumnHidden(0, True)
+        self.events_table.setColumnHidden(0, True)
         self.completed_tasks_table.setColumnHidden(0, True)
         self.delete_tasks_table.setColumnHidden(0, True)
         self.routine_rules_table.setColumnHidden(0, True)
@@ -335,6 +358,8 @@ class DayView(QWidget):
             self.mark_selected_expired_task_incomplete
         )
         self.save_check_times_button.clicked.connect(self.save_check_reminder_settings)
+        self.dashboard_gantt_button.clicked.connect(self.gantt_requested.emit)
+        self.dashboard_log_button.clicked.connect(self._open_daily_log_input)
         self._update_routine_mode_inputs()
         self._update_routine_repeat_hint()
         self._update_task_minutes_input()
@@ -348,14 +373,25 @@ class DayView(QWidget):
     def _build_layout(self) -> None:
         root = QVBoxLayout(self)
 
-        tabs = QTabWidget()
-        tabs.addTab(self._build_today_tab(), "今日の確認")
-        tabs.addTab(self._build_results_tab(), "実績")
-        tabs.addTab(self._build_schedule_tab(), "確認・削除")
-        tabs.addTab(self._build_edit_tab(), "入力")
-        tabs.addTab(self._build_settings_tab(), "設定")
-        root.addWidget(tabs)
+        self.tabs = QTabWidget()
+        self.today_tab = self._build_today_tab()
+        self.task_detail_tab = self._build_task_detail_tab()
+        self.results_tab = self._build_results_tab()
+        self.schedule_tab = self._build_schedule_tab()
+        self.edit_tab = self._build_edit_tab()
+        self.settings_tab = self._build_settings_tab()
+        self.tabs.addTab(self.today_tab, "今日の確認")
+        self.tabs.addTab(self.task_detail_tab, "タスク詳細")
+        self.tabs.addTab(self.results_tab, "実績")
+        self.tabs.addTab(self.schedule_tab, "確認・削除")
+        self.tabs.addTab(self.edit_tab, "入力")
+        self.tabs.addTab(self.settings_tab, "設定")
+        root.addWidget(self.tabs)
         root.addWidget(self._wrap_message())
+
+    def _open_daily_log_input(self) -> None:
+        self.tabs.setCurrentWidget(self.edit_tab)
+        self.log_task_input.setFocus()
 
     def _build_edit_tab(self) -> QWidget:
         return self._build_scroll_tab(
@@ -435,6 +471,11 @@ class DayView(QWidget):
             return
 
         self.date_label.setText(f"日付: {self.target_date}")
+        dashboard_date = date.fromisoformat(self.target_date)
+        self.dashboard_date_label.setText(
+            f"{dashboard_date.year}年{dashboard_date.month}月{dashboard_date.day}日"
+            f"（{WEEKDAY_LABELS[dashboard_date.weekday()]}）"
+        )
 
         try:
             exceptions_today = list_schedule_exceptions_for_date(self.target_date)
@@ -539,6 +580,15 @@ class DayView(QWidget):
         self._set_allocations(allocations)
         self._set_log_task_options(loggable_tasks)
         self._set_reminder_targets(scheduled_events, allocations)
+        self._set_dashboard_summary(
+            scheduled_events=scheduled_events,
+            allocations=allocations,
+            daily_logs=daily_logs,
+            missing_logs=missing_logs,
+            expired_tasks=expired_tasks,
+            capacity_summary=capacity_summary,
+            exceptions_today=exceptions_today,
+        )
         self.refresh_schedule_overview(set_status=False)
         capacity_status = " / 過密警告" if capacity_summary["is_over_capacity"] else ""
         self.status_label.setText(
@@ -1221,9 +1271,9 @@ class DayView(QWidget):
         self.status_label.setText("通知設定を保存しました。")
 
     def _build_date_controls(self) -> QGroupBox:
-        group = QGroupBox("日付操作")
+        group = QGroupBox("今日のダッシュボード")
         layout = QHBoxLayout(group)
-        layout.addWidget(self.date_label)
+        layout.addWidget(self.dashboard_date_label)
         layout.addStretch(1)
         layout.addWidget(QLabel("対象日付"))
         layout.addWidget(self.target_date_input)
@@ -1461,7 +1511,7 @@ class DayView(QWidget):
         return table
 
     def _set_table_minimum_heights(self) -> None:
-        self.events_table.setMinimumHeight(150)
+        self.events_table.setMinimumHeight(210)
         self.schedule_overview_table.setMinimumHeight(360)
         self.completed_tasks_table.setMinimumHeight(150)
         self.delete_tasks_table.setMinimumHeight(180)
@@ -1476,8 +1526,8 @@ class DayView(QWidget):
         self.duration_only_table.setMinimumHeight(120)
         self.candidates_table.setMinimumHeight(150)
         self.tasks_table.setMinimumHeight(190)
-        self.allocations_table.setMinimumHeight(120)
-        self.allocations_table.setMaximumHeight(150)
+        self.allocations_table.setMinimumHeight(210)
+        self.allocations_table.setMaximumHeight(260)
 
     def _wrap_table(
         self,
@@ -1507,6 +1557,11 @@ class DayView(QWidget):
         layout = QVBoxLayout(group)
         layout.addWidget(self.expired_tasks_summary_label)
         layout.addWidget(self.expired_tasks_table)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        actions.addWidget(self.mark_expired_task_completed_button)
+        actions.addWidget(self.mark_expired_task_incomplete_button)
+        layout.addLayout(actions)
         return group
 
     def _wrap_missing_logs(self) -> QGroupBox:
@@ -1514,6 +1569,10 @@ class DayView(QWidget):
         layout = QVBoxLayout(group)
         layout.addWidget(self.missing_logs_summary_label)
         layout.addWidget(self.missing_logs_table)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        actions.addWidget(self.record_zero_missing_log_button)
+        layout.addLayout(actions)
         return group
     
     def _wrap_daily_logs(self) -> QGroupBox:
@@ -1529,26 +1588,75 @@ class DayView(QWidget):
         return group
     
     def _build_today_tab(self) -> QWidget:
+        tab = QWidget()
+        root = QVBoxLayout(tab)
+        root.addWidget(self._build_date_controls())
+
+        summary_row = QHBoxLayout()
+        summary_row.addWidget(
+            self._dashboard_card("Aタスク割当", self.dashboard_plan_value, "#2563EB")
+        )
+        summary_row.addWidget(
+            self._dashboard_card("固定予定", self.dashboard_events_value, "#7C3AED")
+        )
+        summary_row.addWidget(
+            self._dashboard_card("今日の実績", self.dashboard_logs_value, "#059669")
+        )
+        summary_row.addWidget(
+            self._dashboard_card("要確認", self.dashboard_alerts_value, "#D97706")
+        )
+        root.addLayout(summary_row)
+
+        action_row = QHBoxLayout()
+        action_row.addWidget(self.dashboard_gantt_button)
+        action_row.addWidget(self.dashboard_log_button)
+        action_row.addStretch(1)
+        root.addLayout(action_row)
+
+        alert_group = QGroupBox("今日の注意事項")
+        alert_layout = QVBoxLayout(alert_group)
+        alert_layout.addWidget(self.dashboard_alert_label)
+        root.addWidget(alert_group)
+
+        schedule_row = QHBoxLayout()
+        schedule_row.addWidget(
+            self._wrap_table("Aタスクの時間割", self.allocations_table), 1
+        )
+        schedule_row.addWidget(
+            self._wrap_table("B予定・固定時間C", self.events_table), 1
+        )
+        root.addLayout(schedule_row, 1)
+        return tab
+
+    def _build_task_detail_tab(self) -> QWidget:
         return self._build_scroll_tab(
             [
-                self._build_date_controls(),
                 self._wrap_capacity_summary(),
                 self._wrap_missing_logs(),
                 self._wrap_daily_logs(),
                 self._wrap_expired_tasks(),
-                self._wrap_table(
-                    "今日のAタスク",
-                self.tasks_table,
-                ),
+                self._wrap_table("今日のAタスク", self.tasks_table),
                 self._build_update_task_dates_form(),
-                self._wrap_table("日別ガントからのA割当", self.allocations_table),
-                self._wrap_table(
-                    "今日のB予定・fixed_time C",
-                self.events_table,
-                ),
-            self._wrap_duration_only_table(),
+                self._wrap_duration_only_table(),
             ]
-            )
+        )
+
+    @staticmethod
+    def _dashboard_card(title: str, value_label: QLabel, accent: str) -> QFrame:
+        card = QFrame()
+        card.setStyleSheet(
+            "QFrame { background: white; border: 1px solid #CBD5E1; "
+            f"border-left: 5px solid {accent}; border-radius: 7px; }}"
+        )
+        layout = QVBoxLayout(card)
+        title_label = QLabel(title)
+        title_label.setStyleSheet("color: #64748B; font-weight: 600; border: none;")
+        value_label.setStyleSheet(
+            "font-size: 20px; font-weight: 700; color: #0F172A; border: none;"
+        )
+        layout.addWidget(title_label)
+        layout.addWidget(value_label)
+        return card
 
     def _wrap_duration_only_table(self) -> QGroupBox:
         group = QGroupBox("時間未指定C")
@@ -1631,6 +1739,15 @@ class DayView(QWidget):
         return group
 
     def _clear_tables(self) -> None:
+        self.dashboard_plan_value.setText("—")
+        self.dashboard_events_value.setText("—")
+        self.dashboard_logs_value.setText("—")
+        self.dashboard_alerts_value.setText("要確認")
+        self.dashboard_alert_label.setText("ダッシュボードを読み込めませんでした。")
+        self.dashboard_alert_label.setStyleSheet(
+            "background: #FEF2F2; color: #B91C1C; padding: 10px; "
+            "border: 1px solid #FCA5A5; border-radius: 6px;"
+        )
         self.displayed_daily_log_refs = []
         self.daily_logs_summary_label.setText("今日の入力済みログなし")
         self.delete_daily_log_button.setEnabled(False)
@@ -2165,6 +2282,66 @@ class DayView(QWidget):
             for allocation in allocations
         ]
         self._set_rows(self.allocations_table, rows)
+
+    def _set_dashboard_summary(
+        self,
+        *,
+        scheduled_events: list[dict],
+        allocations: list[dict],
+        daily_logs: list[dict],
+        missing_logs: list[dict],
+        expired_tasks: list[dict],
+        capacity_summary: dict,
+        exceptions_today: list[dict],
+    ) -> None:
+        allocation_minutes = sum(
+            int(allocation.get("minutes", 0)) for allocation in allocations
+        )
+        actual_minutes = sum(
+            int(log.get("actual_minutes", 0)) for log in daily_logs
+        )
+        self.dashboard_plan_value.setText(
+            f"{len(allocations)}件 / {allocation_minutes}分"
+        )
+        self.dashboard_events_value.setText(f"{len(scheduled_events)}件")
+        self.dashboard_logs_value.setText(
+            f"{len(daily_logs)}件 / {actual_minutes}分"
+        )
+
+        alerts = []
+        alert_count = 0
+        target = date.fromisoformat(self.target_date)
+        if exceptions_today:
+            alerts.append("今日は例外日です。通常の割当は行いません。")
+            alert_count += 1
+        elif target.weekday() != 6 and not allocations:
+            alerts.append("日別ガントが未入力です。時間割を作成してください。")
+            alert_count += 1
+        if missing_logs:
+            alerts.append(f"前日の未入力ログが{len(missing_logs)}件あります。")
+            alert_count += len(missing_logs)
+        if expired_tasks:
+            alerts.append(f"期限超過Aタスクが{len(expired_tasks)}件あります。")
+            alert_count += len(expired_tasks)
+        if bool(capacity_summary.get("is_over_capacity")):
+            alerts.append("今日の予定が実質作業可能時間を超えています。")
+            alert_count += 1
+
+        self.dashboard_alerts_value.setText(
+            f"{alert_count}件" if alert_count else "なし"
+        )
+        if alerts:
+            self.dashboard_alert_label.setText("\n".join(f"● {item}" for item in alerts))
+            self.dashboard_alert_label.setStyleSheet(
+                "background: #FFF7ED; color: #9A3412; padding: 10px; "
+                "border: 1px solid #FDBA74; border-radius: 6px;"
+            )
+        else:
+            self.dashboard_alert_label.setText("注意事項はありません。")
+            self.dashboard_alert_label.setStyleSheet(
+                "background: #ECFDF5; color: #047857; padding: 10px; "
+                "border: 1px solid #6EE7B7; border-radius: 6px;"
+            )
 
     def _set_log_task_options(self, tasks: list[dict]) -> None:
         current_task_id = self.log_task_input.currentData()

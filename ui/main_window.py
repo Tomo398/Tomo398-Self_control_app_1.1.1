@@ -52,12 +52,17 @@ class MainWindow(QMainWindow):
         self.tray_icon.activated.connect(self._on_tray_activated)
         self.tray_icon.messageClicked.connect(self.show_from_tray)
         self.day_view.reminder_triggered.connect(self.show_windows_notification)
+        self.day_view.gantt_requested.connect(self.open_daily_gantt)
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray_icon.show()
 
     def _refresh_current_tab(self, index: int) -> None:
         if self.tabs.widget(index) is self.gantt_view:
             self.gantt_view.refresh()
+
+    def open_daily_gantt(self) -> None:
+        self.gantt_view.scale_input.setCurrentText("日")
+        self.tabs.setCurrentWidget(self.gantt_view)
 
     def show_windows_notification(self, message: str) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
