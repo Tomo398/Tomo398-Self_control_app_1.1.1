@@ -149,6 +149,47 @@ def test_insert_a_task_saves_start_date(tmp_path) -> None:
     assert task["deadline_date"] == "2026-05-10"
 
 
+def test_insert_a_task_saves_and_calculates_time_setting_memo(tmp_path) -> None:
+    db_path = tmp_path / "app.db"
+    init_db(db_path=db_path)
+
+    insert_a_task(
+        title="Article",
+        start_date="2026-05-01",
+        deadline_date="2026-05-10",
+        total_minutes=300,
+        multi_stage_content="Research, draft, review",
+        stage_count=3,
+        minutes_per_stage=40,
+        db_path=db_path,
+    )
+
+    [task] = list_a_tasks(db_path=db_path)
+    assert task["multi_stage_content"] == "Research, draft, review"
+    assert task["stage_count"] == 3
+    assert task["minutes_per_stage"] == 40
+    assert task["estimated_stage_minutes"] == 120
+
+
+def test_insert_a_task_accepts_edited_time_setting_estimate(tmp_path) -> None:
+    db_path = tmp_path / "app.db"
+    init_db(db_path=db_path)
+
+    insert_a_task(
+        title="Article",
+        start_date="2026-05-01",
+        deadline_date="2026-05-10",
+        total_minutes=300,
+        stage_count=3,
+        minutes_per_stage=40,
+        estimated_stage_minutes=150,
+        db_path=db_path,
+    )
+
+    [task] = list_a_tasks(db_path=db_path)
+    assert task["estimated_stage_minutes"] == 150
+
+
 def test_insert_a_task_rejects_start_date_after_deadline(tmp_path) -> None:
     db_path = tmp_path / "app.db"
     init_db(db_path=db_path)
@@ -528,3 +569,7 @@ def test_init_db_adds_status_column_to_existing_a_tasks_table(tmp_path) -> None:
     assert task["status"] == "active"
     assert task["start_date"] == task["created_at"][:10]
     assert task["task_scale_label"] == "other"
+    assert task["multi_stage_content"] == ""
+    assert task["stage_count"] == 0
+    assert task["minutes_per_stage"] == 0
+    assert task["estimated_stage_minutes"] == 0

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import calendar
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 from PySide6.QtCore import QDate, QTime, Qt
 from PySide6.QtGui import QColor
@@ -33,6 +33,8 @@ from data.db import (
     insert_task_stage,
     list_a_tasks,
     list_daily_task_allocations,
+    list_events_by_date,
+    list_routine_events_for_date,
     list_task_stages,
     update_daily_task_allocation,
     update_task_stage,
@@ -51,6 +53,19 @@ TASK_COLORS = [
     ("#4D7C0F", "#A3E635"),
 ]
 DAILY_ALLOCATION_ROLE = int(Qt.ItemDataRole.UserRole) + 1
+DAILY_SLOT_MINUTES = 15
+
+
+def format_task_time_memo(task: dict | None) -> str:
+    if task is None:
+        return "時間設定メモ: 対象タスクを選択してください。"
+    content = str(task.get("multi_stage_content", "")).strip() or "（未入力）"
+    return (
+        f"複数工程内容: {content}\n"
+        f"工程数: {int(task.get('stage_count', 0))}\n"
+        f"1工程辺り時間: {int(task.get('minutes_per_stage', 0))}分\n"
+        f"総工程目安時間: {int(task.get('estimated_stage_minutes', 0))}分"
+    )
 
 
 def period_bounds(scale: str, anchor: date) -> tuple[date, date]:
@@ -148,12 +163,86 @@ def stages_overlapping_range(
 
 
 def allocation_overlaps_hour(allocation: dict, hour: int) -> bool:
-    slot_start = f"{hour:02d}:00"
-    slot_end = f"{hour + 1:02d}:00" if hour < 23 else "24:00"
-    return (
-        str(allocation["start_time"]) < slot_end
-        and str(allocation["end_time"]) > slot_start
+    return allocation_overlaps_slot(
+        allocation,
+        hour * 60,
+        slot_minutes=60,
     )
+
+
+def allocation_overlaps_slot(
+    allocation: dict,
+    slot_start_minutes: int,
+    *,
+    slot_minutes: int = DAILY_SLOT_MINUTES,
+) -> bool:
+    start_minutes = _time_text_to_minutes(str(allocation["start_time"]))
+    end_minutes = _time_text_to_minutes(str(allocation["end_time"]))
+    slot_end_minutes = slot_start_minutes + slot_minutes
+    return start_minutes < slot_end_minutes and end_minutes > slot_start_minutes
+
+
+def _time_text_to_minutes(value: str) -> int:
+    hour_text, minute_text = value.split(":", 1)
+    return int(hour_text) * 60 + int(minute_text)
+
+
+def daily_time_slot_labels() -> list[str]:
+    return [
+        f"{minutes // 60:02d}:{minutes % 60:02d}"
+        for minutes in range(0, 24 * 60, DAILY_SLOT_MINUTES)
+    ]
+
+
+def daily_time_header_labels() -> list[str]:
+    """Label each hour while retaining four visual slots per hour."""
+    return [
+        f"{minutes // 60:02d}" if minutes % 60 == 0 else ""
+        for minutes in range(0, 24 * 60, DAILY_SLOT_MINUTES)
+    ]
+
+
+def daily_fixed_timeline_items(
+    target_date: date,
+    events: list[dict],
+    routines: list[dict],
+) -> list[dict]:
+    """Build read-only B and fixed-time C rows for the daily timeline."""
+    day_start = datetime.combine(target_date, time.min)
+    day_end = day_start + timedelta(days=1)
+    source_items = [
+        ("B", event) for event in events if str(event.get("type", "")) == "B"
+    ] + [
+        ("C", routine)
+        for routine in routines
+        if str(routine.get("mode", "")) == "fixed_time"
+    ]
+    items = []
+    for kind, record in source_items:
+        try:
+            start = datetime.fromisoformat(str(record["start_dt"]))
+            end = datetime.fromisoformat(str(record["end_dt"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if start >= day_end or end <= day_start:
+            continue
+        clipped_start = max(start, day_start)
+        clipped_end = min(end, day_end)
+        start_minutes = int((clipped_start - day_start).total_seconds() // 60)
+        end_seconds = int((clipped_end - day_start).total_seconds())
+        end_minutes = min((end_seconds + 59) // 60, 24 * 60)
+        items.append(
+            {
+                "kind": kind,
+                "title": str(record.get("title", "")),
+                "start_minutes": start_minutes,
+                "end_minutes": end_minutes,
+                "start_time": start.strftime("%H:%M"),
+                "end_time": end.strftime("%H:%M"),
+                "note": str(record.get("note", "")),
+            }
+        )
+    return sorted(items, key=lambda item: (int(item["start_minutes"]), str(item["kind"])))
 
 
 class GanttView(QWidget):
@@ -166,6 +255,7 @@ class GanttView(QWidget):
         self.tasks: list[dict] = []
         self.stages: list[dict] = []
         self.daily_allocations: list[dict] = []
+        self.daily_fixed_items: list[dict] = []
 
         self.scale_input = QComboBox()
         self.scale_input.addItems(["日", "月", "年"])
@@ -208,6 +298,12 @@ class GanttView(QWidget):
         self.table.verticalHeader().setVisible(False)
 
         self.task_input = QComboBox()
+        self.task_time_memo_label = QLabel()
+        self.task_time_memo_label.setWordWrap(True)
+        self.task_time_memo_label.setStyleSheet(
+            "color: #334155; background: #F8FAFC; border: 1px solid #CBD5E1; "
+            "border-radius: 5px; padding: 6px;"
+        )
         self.stage_title_input = QLineEdit()
         self.stage_start_input = self._date_edit()
         self.stage_end_input = self._date_edit()
@@ -275,6 +371,7 @@ class GanttView(QWidget):
         stage_editor_layout.setContentsMargins(0, 0, 0, 0)
         form = QFormLayout()
         form.addRow("対象タスク", self.task_input)
+        form.addRow("Aタスク時間設定メモ", self.task_time_memo_label)
         form.addRow("工程名", self.stage_title_input)
         dates = QHBoxLayout()
         dates.addWidget(self.stage_start_input)
@@ -315,7 +412,7 @@ class GanttView(QWidget):
         daily_editor_layout.addWidget(self.daily_message_label)
         self.daily_editor_widget.hide()
         editor_layout.addWidget(self.daily_editor_widget)
-        self.editor_group.setMaximumHeight(190)
+        self.editor_group.setMaximumHeight(290)
         self.editor_group.hide()
         root.addWidget(self.editor_group)
 
@@ -390,6 +487,15 @@ class GanttView(QWidget):
         self.daily_allocations = (
             list_daily_task_allocations(anchor.isoformat()) if scale == "daily" else []
         )
+        self.daily_fixed_items = (
+            daily_fixed_timeline_items(
+                anchor,
+                list_events_by_date(anchor.isoformat()),
+                list_routine_events_for_date(anchor.isoformat()),
+            )
+            if scale == "daily"
+            else []
+        )
         visible_allocation_ids = {
             int(allocation["id"]) for allocation in self.daily_allocations
         }
@@ -410,6 +516,8 @@ class GanttView(QWidget):
             self._render_day_table(view_start)
             self.hint_label.setText(
                 "週単位・月単位・その他のAタスクを時刻軸へ手動配置します。"
+                "B予定と固定時刻Cは読み取り専用で表示します。"
+                "時刻表示は1時間ごと、バーの区切りは15分ごとです。"
                 "ここで保存した時間割が日次管理のAタスク割当になります。"
             )
         elif scale == "monthly":
@@ -471,11 +579,15 @@ class GanttView(QWidget):
             )
 
     def _render_day_table(self, target_date: date) -> None:
+        self.table.clearSpans()
         self.table.clear()
-        self.table.setRowCount(len(self.tasks))
-        self.table.setColumnCount(25)
+        fixed_row_count = len(self.daily_fixed_items)
+        self.table.setRowCount(fixed_row_count + len(self.tasks))
+        slot_labels = daily_time_slot_labels()
+        header_labels = daily_time_header_labels()
+        self.table.setColumnCount(1 + len(slot_labels))
         self.table.setHorizontalHeaderLabels(
-            ["Aタスク"] + [f"{hour:02d}:00" for hour in range(24)]
+            ["予定 / Aタスク"] + header_labels
         )
         allocations_by_task: dict[int, list[dict]] = {}
         for allocation in self.daily_allocations:
@@ -483,7 +595,41 @@ class GanttView(QWidget):
                 allocation
             )
 
-        for row, task in enumerate(self.tasks):
+        for row, fixed_item in enumerate(self.daily_fixed_items):
+            kind = str(fixed_item["kind"])
+            base_color = "#EA580C" if kind == "B" else "#64748B"
+            title_item = QTableWidgetItem(
+                f'{kind}｜{fixed_item["title"]}'
+            )
+            title_item.setBackground(QColor(base_color).lighter(185))
+            title_font = title_item.font()
+            title_font.setBold(True)
+            title_item.setFont(title_font)
+            self.table.setItem(row, 0, title_item)
+            for slot_index in range(len(slot_labels)):
+                self.table.setItem(row, slot_index + 1, QTableWidgetItem())
+
+            start_minutes = int(fixed_item["start_minutes"])
+            end_minutes = int(fixed_item["end_minutes"])
+            start_slot = start_minutes // DAILY_SLOT_MINUTES
+            end_slot = (end_minutes + DAILY_SLOT_MINUTES - 1) // DAILY_SLOT_MINUTES
+            span = max(end_slot - start_slot, 1)
+            start_column = start_slot + 1
+            bar_item = QTableWidgetItem(
+                f'{fixed_item["start_time"]}–{fixed_item["end_time"]}'
+            )
+            bar_item.setBackground(QColor(base_color))
+            bar_item.setForeground(QColor("white"))
+            bar_item.setToolTip(
+                f'{kind}予定（読み取り専用）\n{fixed_item["title"]}\n'
+                f'{fixed_item["start_time"]} ～ {fixed_item["end_time"]}\n'
+                f'{fixed_item["note"]}'
+            )
+            self.table.setItem(row, start_column, bar_item)
+            self.table.setSpan(row, start_column, 1, span)
+
+        for task_index, task in enumerate(self.tasks):
+            row = fixed_row_count + task_index
             task_id = int(task["id"])
             base_color = task_color(task_id)
             title_item = QTableWidgetItem(str(task["title"]))
@@ -493,32 +639,36 @@ class GanttView(QWidget):
             title_item.setFont(title_font)
             self.table.setItem(row, 0, title_item)
 
-            task_allocations = allocations_by_task.get(task_id, [])
-            for hour in range(24):
-                item = QTableWidgetItem()
-                overlapping = [
-                    allocation for allocation in task_allocations
-                    if allocation_overlaps_hour(allocation, hour)
-                ]
-                if overlapping:
-                    allocation = overlapping[0]
-                    item.setBackground(QColor(base_color))
-                    item.setForeground(QColor("white"))
-                    if str(allocation["start_time"])[:2] == f"{hour:02d}":
-                        item.setText(
-                            f'{allocation["start_time"]}–{allocation["end_time"]}'
-                        )
-                    item.setToolTip(
-                        f'{task["title"]}\n{target_date.isoformat()} '
-                        f'{allocation["start_time"]} ～ {allocation["end_time"]}\n'
-                        f'{allocation.get("note", "")}'
-                    )
-                    item.setData(DAILY_ALLOCATION_ROLE, int(allocation["id"]))
-                self.table.setItem(row, hour + 1, item)
+            for slot_index in range(len(slot_labels)):
+                self.table.setItem(row, slot_index + 1, QTableWidgetItem())
+
+            for allocation in allocations_by_task.get(task_id, []):
+                start_minutes = _time_text_to_minutes(
+                    str(allocation["start_time"])
+                )
+                end_minutes = _time_text_to_minutes(str(allocation["end_time"]))
+                start_slot = start_minutes // DAILY_SLOT_MINUTES
+                end_slot = (end_minutes + DAILY_SLOT_MINUTES - 1) // DAILY_SLOT_MINUTES
+                span = max(end_slot - start_slot, 1)
+                start_column = start_slot + 1
+                item = QTableWidgetItem(
+                    f'{allocation["start_time"]}–{allocation["end_time"]}'
+                )
+                item.setBackground(QColor(base_color))
+                item.setForeground(QColor("white"))
+                item.setToolTip(
+                    f'{task["title"]}\n{target_date.isoformat()} '
+                    f'{allocation["start_time"]} ～ {allocation["end_time"]}\n'
+                    f'{allocation.get("note", "")}'
+                )
+                item.setData(DAILY_ALLOCATION_ROLE, int(allocation["id"]))
+                self.table.setItem(row, start_column, item)
+                self.table.setSpan(row, start_column, 1, span)
 
         self.table.setColumnWidth(0, 220)
-        for column in range(1, 25):
-            self.table.setColumnWidth(column, 82)
+        self.table.horizontalHeader().setMinimumSectionSize(16)
+        for column in range(1, 1 + len(slot_labels)):
+            self.table.setColumnWidth(column, 22)
         for row in range(self.table.rowCount()):
             self.table.setRowHeight(row, 42)
 
@@ -735,6 +885,7 @@ class GanttView(QWidget):
 
     def _apply_task_dates(self, *_args) -> None:
         task = self._task_by_id(self.task_input.currentData())
+        self.task_time_memo_label.setText(format_task_time_memo(task))
         if task is None or self.selected_stage_id is not None:
             return
         self.stage_start_input.setDate(QDate.fromString(task["start_date"], "yyyy-MM-dd"))

@@ -50,6 +50,11 @@ CREATE TABLE IF NOT EXISTS a_tasks (
   remaining_minutes INTEGER NOT NULL CHECK(remaining_minutes >= 0),
   task_scale_label TEXT NOT NULL DEFAULT 'other'
     CHECK(task_scale_label IN ('weekly', 'monthly', 'yearly', 'other')),
+  multi_stage_content TEXT NOT NULL DEFAULT '',
+  stage_count INTEGER NOT NULL DEFAULT 0 CHECK(stage_count >= 0),
+  minutes_per_stage INTEGER NOT NULL DEFAULT 0 CHECK(minutes_per_stage >= 0),
+  estimated_stage_minutes INTEGER NOT NULL DEFAULT 0
+    CHECK(estimated_stage_minutes >= 0),
   status TEXT NOT NULL DEFAULT 'active'
     CHECK(status IN ('active', 'completed', 'incomplete')),
   created_at TEXT NOT NULL DEFAULT (datetime('now'))

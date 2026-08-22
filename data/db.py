@@ -34,11 +34,13 @@ def init_db(
         _ensure_a_tasks_status_column(conn)
         _ensure_a_tasks_start_date_column(conn)
         _ensure_a_tasks_scale_label_column(conn)
+        _ensure_a_task_time_memo_columns(conn)
         sql = schema_path.read_text(encoding="utf-8")
         conn.executescript(sql)
         _ensure_a_tasks_status_column(conn)
         _ensure_a_tasks_start_date_column(conn)
         _ensure_a_tasks_scale_label_column(conn)
+        _ensure_a_task_time_memo_columns(conn)
         _ensure_daily_logs_allows_duplicates(conn)
         _ensure_a_task_candidates_table(conn)
         _ensure_schedule_exceptions_table(conn)
@@ -55,6 +57,10 @@ def insert_a_task(
     db_path: Path = DEFAULT_DB_PATH,
     start_date: str | None = None,   # "YYYY-MM-DD"
     task_scale_label: str = "other",
+    multi_stage_content: str = "",
+    stage_count: int = 0,
+    minutes_per_stage: int = 0,
+    estimated_stage_minutes: int | None = None,
 ) -> int:
     if total_minutes < 0:
         raise ValueError("total_minutes must be >= 0")
@@ -63,18 +69,29 @@ def insert_a_task(
         deadline_date=deadline_date,
     )
     task_scale_label = _normalize_task_scale_label(task_scale_label)
+    stage_count = int(stage_count)
+    minutes_per_stage = int(minutes_per_stage)
+    if stage_count < 0 or minutes_per_stage < 0:
+        raise ValueError("stage time memo values must be >= 0")
+    if estimated_stage_minutes is None:
+        estimated_stage_minutes = stage_count * minutes_per_stage
+    estimated_stage_minutes = int(estimated_stage_minutes)
+    if estimated_stage_minutes < 0:
+        raise ValueError("estimated_stage_minutes must be >= 0")
 
     conn = connect(db_path)
     try:
         _ensure_a_tasks_start_date_column(conn)
         _ensure_a_tasks_scale_label_column(conn)
+        _ensure_a_task_time_memo_columns(conn)
         cur = conn.execute(
             """
             INSERT INTO a_tasks (
               title, start_date, deadline_date, total_minutes,
-              remaining_minutes, task_scale_label
+              remaining_minutes, task_scale_label, multi_stage_content,
+              stage_count, minutes_per_stage, estimated_stage_minutes
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 title,
@@ -83,6 +100,10 @@ def insert_a_task(
                 total_minutes,
                 total_minutes,
                 task_scale_label,
+                multi_stage_content.strip(),
+                stage_count,
+                minutes_per_stage,
+                estimated_stage_minutes,
             ),
         )
         conn.commit()
@@ -97,11 +118,14 @@ def list_a_tasks(db_path: Path = DEFAULT_DB_PATH) -> list[dict]:
         _ensure_a_tasks_status_column(conn)
         _ensure_a_tasks_start_date_column(conn)
         _ensure_a_tasks_scale_label_column(conn)
+        _ensure_a_task_time_memo_columns(conn)
         rows = conn.execute(
             """
             SELECT
               id, title, start_date, deadline_date, total_minutes,
-              remaining_minutes, task_scale_label, status, created_at,
+              remaining_minutes, task_scale_label, multi_stage_content,
+              stage_count, minutes_per_stage, estimated_stage_minutes,
+              status, created_at,
               (
                 SELECT COALESCE(SUM(daily_logs.actual_minutes), 0)
                 FROM daily_logs
@@ -351,11 +375,14 @@ def list_completed_a_tasks(db_path: Path = DEFAULT_DB_PATH) -> list[dict]:
         _ensure_a_tasks_status_column(conn)
         _ensure_a_tasks_start_date_column(conn)
         _ensure_a_tasks_scale_label_column(conn)
+        _ensure_a_task_time_memo_columns(conn)
         rows = conn.execute(
             """
             SELECT
               id, title, start_date, deadline_date, total_minutes,
-              remaining_minutes, task_scale_label, status, created_at,
+              remaining_minutes, task_scale_label, multi_stage_content,
+              stage_count, minutes_per_stage, estimated_stage_minutes,
+              status, created_at,
               (
                 SELECT COALESCE(SUM(daily_logs.actual_minutes), 0)
                 FROM daily_logs
@@ -382,11 +409,14 @@ def list_expired_active_a_tasks(
         _ensure_a_tasks_status_column(conn)
         _ensure_a_tasks_start_date_column(conn)
         _ensure_a_tasks_scale_label_column(conn)
+        _ensure_a_task_time_memo_columns(conn)
         rows = conn.execute(
             """
             SELECT
               id, title, start_date, deadline_date, total_minutes,
-              remaining_minutes, task_scale_label, status, created_at,
+              remaining_minutes, task_scale_label, multi_stage_content,
+              stage_count, minutes_per_stage, estimated_stage_minutes,
+              status, created_at,
               (
                 SELECT COALESCE(SUM(daily_logs.actual_minutes), 0)
                 FROM daily_logs
@@ -1173,6 +1203,34 @@ def _ensure_a_tasks_scale_label_column(conn: sqlite3.Connection) -> None:
         """
     )
     conn.commit()
+
+
+def _ensure_a_task_time_memo_columns(conn: sqlite3.Connection) -> None:
+    table = conn.execute(
+        """
+        SELECT name
+        FROM sqlite_master
+        WHERE type = 'table' AND name = 'a_tasks'
+        """
+    ).fetchone()
+    if table is None:
+        return
+
+    columns = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(a_tasks)").fetchall()
+    }
+    definitions = {
+        "multi_stage_content": "TEXT NOT NULL DEFAULT ''",
+        "stage_count": "INTEGER NOT NULL DEFAULT 0",
+        "minutes_per_stage": "INTEGER NOT NULL DEFAULT 0",
+        "estimated_stage_minutes": "INTEGER NOT NULL DEFAULT 0",
+    }
+    for column, definition in definitions.items():
+        if column not in columns:
+            conn.execute(f"ALTER TABLE a_tasks ADD COLUMN {column} {definition}")
+    conn.commit()
+
 
 def _ensure_daily_logs_allows_duplicates(conn: sqlite3.Connection) -> None:
     table = conn.execute(

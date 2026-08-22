@@ -1,2 +1,5 @@
-PySide6
-pytest
+# Application runtime
+PySide6==6.11.1
+
+# Development and tests
+pytest==9.0.3

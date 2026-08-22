@@ -2,6 +2,11 @@ from datetime import date
 
 from ui.gantt_view import (
     allocation_overlaps_hour,
+    allocation_overlaps_slot,
+    daily_time_slot_labels,
+    daily_time_header_labels,
+    daily_fixed_timeline_items,
+    format_task_time_memo,
     period_bounds,
     stages_overlapping_range,
     task_color,
@@ -10,6 +15,22 @@ from ui.gantt_view import (
     timeline_slots,
     yearly_task_rows,
 )
+
+
+def test_task_time_memo_format_is_visible_in_stage_editor() -> None:
+    task = {
+        "multi_stage_content": "Research and writing",
+        "stage_count": 2,
+        "minutes_per_stage": 45,
+        "estimated_stage_minutes": 100,
+    }
+
+    assert format_task_time_memo(task) == (
+        "複数工程内容: Research and writing\n"
+        "工程数: 2\n"
+        "1工程辺り時間: 45分\n"
+        "総工程目安時間: 100分"
+    )
 
 
 def test_month_period_handles_leap_year() -> None:
@@ -33,6 +54,53 @@ def test_daily_allocation_overlaps_hour_axis() -> None:
     assert allocation_overlaps_hour(allocation, 10)
     assert allocation_overlaps_hour(allocation, 11)
     assert not allocation_overlaps_hour(allocation, 12)
+
+
+def test_daily_axis_uses_fifteen_minute_slots() -> None:
+    labels = daily_time_slot_labels()
+    headers = daily_time_header_labels()
+    allocation = {"start_time": "09:10", "end_time": "09:35"}
+
+    assert len(labels) == 96
+    assert labels[:4] == ["00:00", "00:15", "00:30", "00:45"]
+    assert labels[-1] == "23:45"
+    assert headers[:5] == ["00", "", "", "", "01"]
+    assert headers[-4:] == ["23", "", "", ""]
+    assert allocation_overlaps_slot(allocation, 9 * 60)
+    assert allocation_overlaps_slot(allocation, 9 * 60 + 15)
+    assert allocation_overlaps_slot(allocation, 9 * 60 + 30)
+    assert not allocation_overlaps_slot(allocation, 9 * 60 + 45)
+
+
+def test_daily_timeline_includes_read_only_b_and_fixed_c_items() -> None:
+    target = date(2026, 8, 22)
+    events = [
+        {
+            "type": "B",
+            "title": "打合せ",
+            "start_dt": "2026-08-22T10:00:00",
+            "end_dt": "2026-08-22T11:00:00",
+            "note": "会議室",
+        }
+    ]
+    routines = [
+        {
+            "mode": "fixed_time",
+            "title": "昼食",
+            "start_dt": "2026-08-22T12:00:00",
+            "end_dt": "2026-08-22T13:00:00",
+        },
+        {"mode": "duration_only", "title": "運動"},
+    ]
+
+    items = daily_fixed_timeline_items(target, events, routines)
+
+    assert [(item["kind"], item["title"]) for item in items] == [
+        ("B", "打合せ"),
+        ("C", "昼食"),
+    ]
+    assert items[0]["start_minutes"] == 10 * 60
+    assert items[1]["end_minutes"] == 13 * 60
 
 
 def test_daily_candidates_include_period_boundaries_and_over_estimate_tasks() -> None:

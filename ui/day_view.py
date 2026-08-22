@@ -128,6 +128,17 @@ class DayView(QWidget):
         self.task_deadline_input = QLineEdit()
         self.task_minutes_input = QLineEdit()
         self.task_scale_label_input = QComboBox()
+        self.task_multi_stage_content_input = QLineEdit()
+        self.task_stage_count_input = QSpinBox()
+        self.task_stage_count_input.setRange(0, 100000)
+        self.task_minutes_per_stage_input = QSpinBox()
+        self.task_minutes_per_stage_input.setRange(0, 1000000)
+        self.task_minutes_per_stage_input.setSuffix(" 分")
+        self.task_estimated_stage_minutes_input = QSpinBox()
+        self.task_estimated_stage_minutes_input.setRange(0, 100000000)
+        self.task_estimated_stage_minutes_input.setSuffix(" 分")
+        self.task_time_memo_preview = QLabel()
+        self.task_time_memo_preview.setWordWrap(True)
         self.add_task_button = QPushButton("Aタスク追加")
         self.task_start_update_input = QLineEdit()
         self.task_deadline_update_input = QLineEdit()
@@ -217,7 +228,7 @@ class DayView(QWidget):
         self.update_schedule_button = QPushButton("更新")
         self.delete_schedule_overview_item_button = QPushButton("選択予定削除")
         self.schedule_overview_summary_label = QLabel(
-            "duration_only Cは時刻がないため予定一覧対象外です。"
+            "固定使用時間Cは時刻がないため予定一覧対象外です。"
         )
         self.schedule_overview_summary_label.setWordWrap(True)
         self.completed_tasks_summary_label = QLabel(
@@ -229,7 +240,8 @@ class DayView(QWidget):
         self.progress_plot = ProgressPlot()
         self.dashboard_date_label = QLabel()
         self.dashboard_date_label.setStyleSheet(
-            "font-size: 22px; font-weight: 700; color: #0F172A;"
+            "font-size: 22px; font-weight: 700; color: white; "
+            "background: #1D4ED8; padding: 8px 16px; border-radius: 7px;"
         )
         self.dashboard_plan_value = QLabel("0件")
         self.dashboard_events_value = QLabel("0件")
@@ -246,6 +258,14 @@ class DayView(QWidget):
         self.dashboard_log_button.setStyleSheet(
             "QPushButton { background: #059669; color: white; font-weight: 700; "
             "padding: 8px 18px; border-radius: 6px; }"
+        )
+        self.input_guide_label = QLabel(
+            "確認したい項目をクリックすると、ここに用途が表示されます。"
+        )
+        self.input_guide_label.setWordWrap(True)
+        self.input_guide_label.setStyleSheet(
+            "background: #EFF6FF; color: #1E3A8A; padding: 10px; "
+            "border: 1px solid #93C5FD; border-radius: 6px;"
         )
 
         self.events_table = self._create_table(["ID", "種別", "タイトル", "開始", "終了", "メモ"])
@@ -322,6 +342,18 @@ class DayView(QWidget):
         self.task_scale_label_input.currentIndexChanged.connect(
             self._update_task_minutes_input
         )
+        self.task_stage_count_input.valueChanged.connect(
+            self._recalculate_task_stage_estimate
+        )
+        self.task_minutes_per_stage_input.valueChanged.connect(
+            self._recalculate_task_stage_estimate
+        )
+        self.task_multi_stage_content_input.textChanged.connect(
+            self._update_task_time_memo_preview
+        )
+        self.task_estimated_stage_minutes_input.valueChanged.connect(
+            self._update_task_time_memo_preview
+        )
         self.update_task_deadline_button.clicked.connect(
             self.update_selected_task_deadline
         )
@@ -329,7 +361,7 @@ class DayView(QWidget):
         self.add_routine_button.clicked.connect(self.add_routine_event)
         self.add_exception_button.clicked.connect(self.add_schedule_exception)
         self.update_schedule_button.clicked.connect(self.refresh_schedule_overview)
-        self.routine_mode_input.currentTextChanged.connect(self._update_routine_mode_inputs)
+        self.routine_mode_input.currentIndexChanged.connect(self._update_routine_mode_inputs)
         self.routine_everyday_input.toggled.connect(self._on_routine_everyday_toggled)
         self.routine_weekly_input.toggled.connect(self._on_routine_weekly_toggled)
         for weekday_input in self.routine_weekday_inputs:
@@ -396,6 +428,7 @@ class DayView(QWidget):
     def _build_edit_tab(self) -> QWidget:
         return self._build_scroll_tab(
             [
+                self._build_input_guide(),
                 self._build_add_task_form(),
                 self._build_add_event_form(),
                 self._build_add_routine_form(),
@@ -403,6 +436,53 @@ class DayView(QWidget):
                 self._build_daily_log_form(),
             ]
         )
+
+    def _build_input_guide(self) -> QGroupBox:
+        group = QGroupBox("入力項目ガイド（クリックして説明を表示）")
+        layout = QVBoxLayout(group)
+        buttons = QHBoxLayout()
+        guide_items = [
+            ("Aタスク", "a_task"),
+            ("Bタスク", "b_task"),
+            ("Cタスク", "c_task"),
+            ("固定時刻", "fixed_time"),
+            ("固定使用時間", "duration_only"),
+        ]
+        for label, guide_key in guide_items:
+            button = QPushButton(label)
+            button.clicked.connect(
+                lambda _checked=False, key=guide_key: self._show_input_guide(key)
+            )
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+        layout.addWidget(self.input_guide_label)
+        return group
+
+    def _show_input_guide(self, guide_key: str) -> None:
+        descriptions = {
+            "a_task": (
+                "Aタスク：締切までに作業時間を確保して進めるタスクです。"
+                "開始日・締切日・必要時間を登録し、日別ガントで実施時刻を割り当てます。"
+            ),
+            "b_task": (
+                "Bタスク：会議や通院など、その日に一度だけ発生する固定予定です。"
+                "開始日時と終了日時を指定し、その時間はAタスクを配置できません。"
+            ),
+            "c_task": (
+                "Cタスク：睡眠・食事・通勤・家事など、繰り返し発生する生活ルールです。"
+                "固定時刻または固定使用時間のどちらかで登録します。"
+            ),
+            "fixed_time": (
+                "固定時刻：開始時刻と終了時刻が決まっているCタスクです。"
+                "日別ガントに読み取り専用で表示され、その時間にはAタスクを配置できません。"
+            ),
+            "duration_only": (
+                "固定使用時間：実施時刻は決めず、1日に必要な時間だけを確保するCタスクです。"
+                "日別ガントには固定バーを出さず、実質作業可能時間から所要時間を差し引きます。"
+            ),
+        }
+        self.input_guide_label.setText(descriptions.get(guide_key, ""))
 
     def _build_schedule_tab(self) -> QWidget:
         return self._build_scroll_tab(
@@ -592,7 +672,7 @@ class DayView(QWidget):
         self.refresh_schedule_overview(set_status=False)
         capacity_status = " / 過密警告" if capacity_summary["is_over_capacity"] else ""
         self.status_label.setText(
-            f"B/C予定 {len(scheduled_events)}件 / 時間未指定C 合計 "
+            f"B/C予定 {len(scheduled_events)}件 / 固定使用時間C 合計 "
             f"{capacity_summary['floating_c_minutes']}分 / Aタスク {len(tasks)}件 / "
             f"候補 {len(candidates)}件 / "
             f"割当 {len(allocations)}件 / 入力済みログ {len(daily_logs)}件 / "
@@ -759,6 +839,10 @@ class DayView(QWidget):
                 deadline_date=deadline_date,
                 total_minutes=total_minutes,
                 task_scale_label=task_scale_label,
+                multi_stage_content=self.task_multi_stage_content_input.text(),
+                stage_count=self.task_stage_count_input.value(),
+                minutes_per_stage=self.task_minutes_per_stage_input.value(),
+                estimated_stage_minutes=self.task_estimated_stage_minutes_input.value(),
             )
         except Exception as exc:
             self.status_label.setText(f"Aタスクの保存に失敗しました: {exc}")
@@ -777,6 +861,10 @@ class DayView(QWidget):
         self.task_start_input.setText(self.target_date)
         self.task_deadline_input.setText(self.target_date)
         self.task_minutes_input.clear()
+        self.task_multi_stage_content_input.clear()
+        self.task_stage_count_input.setValue(0)
+        self.task_minutes_per_stage_input.setValue(0)
+        self.task_estimated_stage_minutes_input.setValue(0)
         self.task_scale_label_input.setCurrentIndex(
             max(self.task_scale_label_input.findData("other"), 0)
         )
@@ -859,7 +947,7 @@ class DayView(QWidget):
         self.status_label.setText("B予定を追加しました。")
 
     def add_routine_event(self) -> None:
-        mode = self.routine_mode_input.currentText().strip()
+        mode = str(self.routine_mode_input.currentData())
         title = self.routine_title_input.text().strip()
         start_time = self.routine_start_input.text().strip()
         end_time = self.routine_end_input.text().strip()
@@ -1119,7 +1207,7 @@ class DayView(QWidget):
             return
 
         source, item_id = event_ref
-        target = "選択した毎週fixed_time C" if source == "routine" else "選択したB予定"
+        target = "選択した毎週の固定時刻C" if source == "routine" else "選択したB予定"
         if not self._confirm_delete(target):
             return
 
@@ -1367,8 +1455,36 @@ class DayView(QWidget):
         form.addRow("開始日 YYYY-MM-DD", self.task_start_input)
         form.addRow("締切日", self.task_deadline_input)
         form.addRow("必要時間(分)", self.task_minutes_input)
+        self.task_multi_stage_content_input.setPlaceholderText("例: 調査、構成、執筆、校正")
+        self.task_time_memo_preview.setStyleSheet(
+            "color: #475569; background: #F8FAFC; border: 1px solid #CBD5E1; "
+            "border-radius: 5px; padding: 6px;"
+        )
+        form.addRow("複数工程内容", self.task_multi_stage_content_input)
+        form.addRow("工程数", self.task_stage_count_input)
+        form.addRow("1工程あたり時間", self.task_minutes_per_stage_input)
+        form.addRow("総工程目安時間", self.task_estimated_stage_minutes_input)
+        form.addRow("時間設定メモ", self.task_time_memo_preview)
+        self._update_task_time_memo_preview()
         form.addRow(self.add_task_button)
         return group
+
+    def _recalculate_task_stage_estimate(self, *_args) -> None:
+        estimate = (
+            self.task_stage_count_input.value()
+            * self.task_minutes_per_stage_input.value()
+        )
+        self.task_estimated_stage_minutes_input.setValue(estimate)
+        self._update_task_time_memo_preview()
+
+    def _update_task_time_memo_preview(self, *_args) -> None:
+        self.task_time_memo_preview.setText(
+            "複数工程内容: "
+            f"{self.task_multi_stage_content_input.text().strip()}\n"
+            f"工程数: {self.task_stage_count_input.value()}\n"
+            f"1工程辺り時間: {self.task_minutes_per_stage_input.value()}分\n"
+            f"総工程目安時間: {self.task_estimated_stage_minutes_input.value()}分"
+        )
 
     def _update_task_minutes_input(self, *_args) -> None:
         is_yearly = self.task_scale_label_input.currentData() == "yearly"
@@ -1413,7 +1529,8 @@ class DayView(QWidget):
         group = QGroupBox("Cルール追加")
         form = QFormLayout(group)
 
-        self.routine_mode_input.addItems(["fixed_time", "duration_only"])
+        self.routine_mode_input.addItem("固定時刻", "fixed_time")
+        self.routine_mode_input.addItem("固定使用時間", "duration_only")
         self.routine_title_input.setPlaceholderText("例: 睡眠")
         self.routine_start_input.setPlaceholderText("HH:MM")
         self.routine_end_input.setPlaceholderText("HH:MM")
@@ -1457,7 +1574,7 @@ class DayView(QWidget):
         repeat_layout.addWidget(weekday_row)
         repeat_layout.addWidget(self.routine_repeat_hint_label)
 
-        form.addRow("mode", self.routine_mode_input)
+        form.addRow("使用時間の指定方法", self.routine_mode_input)
         form.addRow("タイトル", self.routine_title_input)
         form.addRow("開始時刻", self.routine_start_input)
         form.addRow("終了時刻", self.routine_end_input)
@@ -1623,7 +1740,7 @@ class DayView(QWidget):
             self._wrap_table("Aタスクの時間割", self.allocations_table), 1
         )
         schedule_row.addWidget(
-            self._wrap_table("B予定・固定時間C", self.events_table), 1
+                self._wrap_table("B予定・固定時刻C", self.events_table), 1
         )
         root.addLayout(schedule_row, 1)
         return tab
@@ -1659,7 +1776,7 @@ class DayView(QWidget):
         return card
 
     def _wrap_duration_only_table(self) -> QGroupBox:
-        group = QGroupBox("時間未指定C")
+        group = QGroupBox("固定使用時間C")
         layout = QVBoxLayout(group)
         layout.addWidget(self.duration_only_summary_label)
         layout.addWidget(self.duration_only_table)
@@ -1910,8 +2027,8 @@ class DayView(QWidget):
         self.delete_schedule_overview_item_button.setEnabled(bool(rows))
         self.schedule_overview_summary_label.setText(
             f"{start_date}から{period_days}日分 / "
-            f"B予定・毎週fixed_time C: {len(entries)}件 / "
-            "毎日C・時間未指定Cは予定一覧対象外です。"
+            f"B予定・毎週の固定時刻C: {len(entries)}件 / "
+            "毎日C・固定使用時間Cは予定一覧対象外です。"
             )
 
     def _set_schedule_overview_error(self, message: str) -> None:
@@ -1990,7 +2107,7 @@ class DayView(QWidget):
             rows.append(
                 [
                     str(rule["id"]),
-                    str(rule["mode"]),
+                    _routine_mode_label(str(rule["mode"])),
                     str(rule["title"]),
                     _routine_rule_time_summary(rule),
                     _routine_repeat_kind(str(rule.get("weekdays", ""))),
@@ -2182,7 +2299,7 @@ class DayView(QWidget):
 
         self.capacity_summary_label.setText(
             f"固定予定後の空き時間合計: {summary['fixed_free_minutes']}分 / "
-            f"時間未指定C合計: {summary['floating_c_minutes']}分 / "
+            f"固定使用時間C合計: {summary['floating_c_minutes']}分 / "
             f"実質作業可能時間: {summary['effective_work_minutes']}分 / "
             f"今日のA推奨合計: {summary['total_a_target_minutes']}分 / "
             f"{surplus_text}"
@@ -2744,7 +2861,7 @@ class DayView(QWidget):
         if not title:
             return "Cルールタイトルを入力してください。"
         if mode not in ("fixed_time", "duration_only"):
-            return "modeはfixed_timeまたはduration_onlyを選んでください。"
+            return "使用時間の指定方法は固定時刻または固定使用時間を選んでください。"
 
         if mode == "fixed_time":
             if not start_time:
@@ -2946,7 +3063,7 @@ class DayView(QWidget):
         self.exception_note_input.clear()
 
     def _update_routine_mode_inputs(self) -> None:
-        is_fixed_time = self.routine_mode_input.currentText().strip() == "fixed_time"
+        is_fixed_time = self.routine_mode_input.currentData() == "fixed_time"
         self.routine_start_input.setEnabled(is_fixed_time)
         self.routine_end_input.setEnabled(is_fixed_time)
         self.routine_remind_start_input.setEnabled(is_fixed_time)
@@ -3061,6 +3178,13 @@ def _routine_rule_time_summary(rule: dict) -> str:
     if str(rule.get("mode", "")) == "fixed_time":
         return f'{rule.get("start_time", "")}-{rule.get("end_time", "")}'
     return f'{rule.get("duration_minutes", "")}分'
+
+
+def _routine_mode_label(mode: str) -> str:
+    return {
+        "fixed_time": "固定時刻",
+        "duration_only": "固定使用時間",
+    }.get(mode, mode)
 
 
 def _format_exception_summary(exceptions: list[dict]) -> str:
@@ -3318,5 +3442,5 @@ def _event_display_id(event: dict) -> str:
 
 def _event_type_label(event: dict) -> str:
     if _event_source(event) == "routine":
-        return "C(fixed_time)"
+        return "C（固定時刻）"
     return str(event["type"])
