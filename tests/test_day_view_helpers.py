@@ -3,6 +3,7 @@ from datetime import date, datetime
 from ui.day_view import (
     _datetime_minute_key_before,
     _filter_items_overlapping_period,
+    _has_date_passed,
     _normalize_b_event_reminder_minutes,
     _normalize_daily_gantt_reminder_minutes,
     _split_expired_tasks_for_results,
@@ -17,6 +18,12 @@ from ui.day_view import (
     _unfinished_tasks,
 )
 from ui.progress_plot import build_progress_plot_points
+
+
+def test_date_passed_only_when_current_date_is_later() -> None:
+    assert _has_date_passed("2026-08-23", "2026-08-24")
+    assert not _has_date_passed("2026-08-24", "2026-08-24")
+    assert not _has_date_passed("2026-08-25", "2026-08-24")
 
 
 def test_b_event_reminder_minute_key_can_cross_midnight() -> None:

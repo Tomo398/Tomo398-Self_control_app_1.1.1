@@ -402,6 +402,11 @@ class DayView(QWidget):
         self.reminder_timer.timeout.connect(self.check_reminders)
         self.reminder_timer.start()
 
+        self.date_check_timer = QTimer(self)
+        self.date_check_timer.setInterval(30 * 60 * 1000)
+        self.date_check_timer.timeout.connect(self.update_target_date_if_passed)
+        self.date_check_timer.start()
+
     def _build_layout(self) -> None:
         root = QVBoxLayout(self)
 
@@ -704,6 +709,20 @@ class DayView(QWidget):
             self._sync_target_date_inputs(old_target_date)
 
         return None
+
+    def update_target_date_if_passed(self) -> None:
+        current_date = date.today().isoformat()
+        if not _has_date_passed(self.target_date, current_date):
+            return
+
+        old_target_date = self.target_date
+        self.target_date = current_date
+        self.target_date_input.setText(current_date)
+        self._sync_target_date_inputs(old_target_date)
+        self.refresh()
+        self.status_label.setText(
+            f"日付が変わったため、対象日付を{current_date}へ自動更新しました。"
+        )
 
     def refresh_schedule_overview(
         self,
@@ -3319,6 +3338,10 @@ def _task_scale_label(task: dict) -> str:
 def _task_total_minutes_for_input(task_scale_label: str, minutes_text: str) -> int:
     """Yearly tasks are milestones/items and do not carry a minute estimate."""
     return 0 if task_scale_label == "yearly" else int(minutes_text)
+
+
+def _has_date_passed(target_date: str, current_date: str) -> bool:
+    return date.fromisoformat(current_date) > date.fromisoformat(target_date)
 
 
 def _tasks_available_on_date(tasks: list[dict], target_date: str) -> list[dict]:
