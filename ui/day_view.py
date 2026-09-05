@@ -1318,7 +1318,7 @@ class DayView(QWidget):
 
         try:
             reminder_targets = self._load_reminder_targets_for_date(current_date)
-            # 翌日未明のB予定は「n分前」が前日に入ることがある。
+            # 翌日未明のB/C予定は「n分前」が前日に入ることがある。
             next_date = (
                 date.fromisoformat(current_date) + timedelta(days=1)
             ).isoformat()
@@ -1869,7 +1869,7 @@ class DayView(QWidget):
 
         form.addRow("朝の予定確認時刻", self.morning_check_time_input)
         form.addRow("夜のログ入力確認時刻", self.night_log_time_input)
-        form.addRow("B予定の自動通知", self.b_event_reminder_minutes_input)
+        form.addRow("B予定・毎週C予定の自動通知", self.b_event_reminder_minutes_input)
         form.addRow(
             "日別ガント未入力通知", self.daily_gantt_reminder_minutes_input
         )
@@ -2555,7 +2555,17 @@ class DayView(QWidget):
         for event in events:
             event_source = _event_source(event)
             event_id = _event_ref_id(event)
-            if str(event.get("type", "")) == "B":
+            weekdays = {
+                part.strip()
+                for part in str(event.get("weekdays", "")).split(",")
+                if part.strip()
+            }
+            is_weekly_c = (
+                str(event.get("type", "")) == "C"
+                and event_source == "routine"
+                and weekdays != {str(day) for day in range(7)}
+            )
+            if str(event.get("type", "")) == "B" or is_weekly_c:
                 before_minute = _datetime_minute_key_before(
                     str(event["start_dt"]),
                     self.b_event_reminder_minutes,
@@ -2569,7 +2579,7 @@ class DayView(QWidget):
                             ),
                             "start_minute": before_minute,
                             "message": (
-                                f'B予定「{event["title"]}」の開始'
+                                f'{event["type"]}予定「{event["title"]}」の開始'
                                 f"{self.b_event_reminder_minutes}分前です。"
                             ),
                         }
@@ -3006,7 +3016,7 @@ class DayView(QWidget):
         self.reminder_summary_label.setText(
             f"朝の予定確認: {self.morning_check_time} / "
             f"夜のログ入力確認: {self.night_log_time} / "
-            f"B予定: {self.b_event_reminder_minutes}分前に自動通知 / "
+            f"B予定・毎週C予定: {self.b_event_reminder_minutes}分前に自動通知 / "
             f"日別ガント未入力: {self.daily_gantt_reminder_minutes}分ごとに通知 / "
             f"現在のリマインド対象: {len(self.reminder_targets)}件"
         )

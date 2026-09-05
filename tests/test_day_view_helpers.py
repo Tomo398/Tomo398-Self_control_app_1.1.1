@@ -1,6 +1,8 @@
 from datetime import date, datetime
+from types import SimpleNamespace
 
 from ui.day_view import (
+    DayView,
     _datetime_minute_key_before,
     _filter_items_overlapping_period,
     _has_date_passed,
@@ -18,6 +20,45 @@ from ui.day_view import (
     _unfinished_tasks,
 )
 from ui.progress_plot import build_progress_plot_points
+
+
+def test_b_and_weekly_c_events_receive_minutes_before_reminders() -> None:
+    view = SimpleNamespace(b_event_reminder_minutes=15)
+    events = [
+        {
+            "id": 1,
+            "source": "event",
+            "type": "B",
+            "title": "Meeting",
+            "start_dt": "2026-08-22T10:00:00",
+            "end_dt": "2026-08-22T11:00:00",
+        },
+        {
+            "routine_id": 2,
+            "source": "routine",
+            "type": "C",
+            "title": "Weekly lesson",
+            "start_dt": "2026-08-22T18:00:00",
+            "end_dt": "2026-08-22T19:00:00",
+            "weekdays": "5",
+        },
+        {
+            "routine_id": 3,
+            "source": "routine",
+            "type": "C",
+            "title": "Everyday breakfast",
+            "start_dt": "2026-08-22T07:00:00",
+            "end_dt": "2026-08-22T08:00:00",
+            "weekdays": "0,1,2,3,4,5,6",
+        },
+    ]
+
+    targets = DayView._make_reminder_targets(view, events, [])
+
+    assert [(target["start_minute"], target["message"]) for target in targets] == [
+        ("2026-08-22T09:45", "B予定「Meeting」の開始15分前です。"),
+        ("2026-08-22T17:45", "C予定「Weekly lesson」の開始15分前です。"),
+    ]
 
 
 def test_date_passed_only_when_current_date_is_later() -> None:
