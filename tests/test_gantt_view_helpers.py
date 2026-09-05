@@ -8,6 +8,7 @@ from ui.gantt_view import (
     daily_fixed_timeline_items,
     format_task_time_memo,
     calendar_markers_for_date,
+    overlapping_daily_fixed_items,
     period_bounds,
     stages_overlapping_range,
     task_color,
@@ -16,6 +17,26 @@ from ui.gantt_view import (
     timeline_slots,
     yearly_task_rows,
 )
+
+
+def test_daily_fixed_overlap_detects_b_and_c_but_not_adjacent_items() -> None:
+    fixed_items = [
+        {
+            "kind": "B",
+            "title": "Meeting",
+            "start_minutes": 9 * 60,
+            "end_minutes": 10 * 60,
+        },
+        {
+            "kind": "C",
+            "title": "Lunch",
+            "start_minutes": 12 * 60,
+            "end_minutes": 13 * 60,
+        },
+    ]
+
+    assert overlapping_daily_fixed_items(fixed_items, "09:30", "12:30") == fixed_items
+    assert overlapping_daily_fixed_items(fixed_items, "10:00", "12:00") == []
 
 
 def test_task_time_memo_format_is_visible_in_stage_editor() -> None:
@@ -81,6 +102,50 @@ def test_calendar_markers_show_b_event_and_exception_details() -> None:
             ),
         }
     ]
+
+
+def test_calendar_markers_show_only_weekly_fixed_time_c_on_matching_day() -> None:
+    routines = [
+        {
+            "mode": "fixed_time",
+            "title": "Weekly lesson",
+            "start_time": "18:00",
+            "end_time": "19:30",
+            "weekdays": "0,2",
+            "note": "Bring materials",
+        },
+        {
+            "mode": "fixed_time",
+            "title": "Everyday routine",
+            "start_time": "07:00",
+            "end_time": "08:00",
+            "weekdays": "0,1,2,3,4,5,6",
+        },
+        {
+            "mode": "duration_only",
+            "title": "Duration only",
+            "weekdays": "0",
+        },
+    ]
+
+    monday_markers = calendar_markers_for_date(
+        date(2026, 8, 3), [], [], routines
+    )
+    tuesday_markers = calendar_markers_for_date(
+        date(2026, 8, 4), [], [], routines
+    )
+
+    assert monday_markers == [
+        {
+            "kind": "C",
+            "color": "#2563EB",
+            "tooltip": (
+                "C予定（毎週）\n時間帯: 18:00～19:30\n内容: Weekly lesson\n"
+                "メモ: Bring materials"
+            ),
+        }
+    ]
+    assert tuesday_markers == []
 
 
 def test_month_period_handles_leap_year() -> None:

@@ -35,6 +35,7 @@ from data.db import (
     list_daily_task_allocations,
     list_events_by_date,
     list_events_between,
+    list_routine_event_rules,
     list_routine_events_for_date,
     list_schedule_exceptions,
     list_task_stages,
@@ -74,6 +75,7 @@ def calendar_markers_for_date(
     current: date,
     events: list[dict],
     exceptions: list[dict],
+    routines: list[dict] | None = None,
 ) -> list[dict[str, str]]:
     markers: list[dict[str, str]] = []
     day_start = datetime.combine(current, time.min)
@@ -101,6 +103,29 @@ def calendar_markers_for_date(
         if note:
             tooltip += f"\nメモ: {note}"
         markers.append({"kind": "B", "color": "#EA580C", "tooltip": tooltip})
+
+    for routine in routines or []:
+        weekdays = {
+            part.strip()
+            for part in str(routine.get("weekdays", "")).split(",")
+            if part.strip()
+        }
+        if (
+            str(routine.get("mode", "")) != "fixed_time"
+            or weekdays == {str(day) for day in range(7)}
+            or str(current.weekday()) not in weekdays
+        ):
+            continue
+        start_time = str(routine.get("start_time", "")).strip()
+        end_time = str(routine.get("end_time", "")).strip()
+        if not start_time or not end_time:
+            continue
+        title = str(routine.get("title", "")).strip() or "名称なし"
+        note = str(routine.get("note", "")).strip()
+        tooltip = f"C予定（毎週）\n時間帯: {start_time}～{end_time}\n内容: {title}"
+        if note:
+            tooltip += f"\nメモ: {note}"
+        markers.append({"kind": "C", "color": "#2563EB", "tooltip": tooltip})
 
     for exception in exceptions:
         start_text = str(exception.get("start_date", ""))
@@ -302,6 +327,24 @@ def daily_fixed_timeline_items(
     return sorted(items, key=lambda item: (int(item["start_minutes"]), str(item["kind"])))
 
 
+def overlapping_daily_fixed_items(
+    fixed_items: list[dict],
+    start_time: str,
+    end_time: str,
+) -> list[dict]:
+    """Return B/C timeline items that overlap a proposed A allocation."""
+    start_minutes = _time_text_to_minutes(start_time)
+    end_minutes = _time_text_to_minutes(end_time)
+    if end_minutes <= start_minutes:
+        return []
+    return [
+        item
+        for item in fixed_items
+        if int(item["start_minutes"]) < end_minutes
+        and int(item["end_minutes"]) > start_minutes
+    ]
+
+
 class GanttView(QWidget):
     """Calendar-style Gantt chart for weekly, monthly and yearly A tasks."""
 
@@ -314,6 +357,7 @@ class GanttView(QWidget):
         self.daily_allocations: list[dict] = []
         self.daily_fixed_items: list[dict] = []
         self.monthly_events: list[dict] = []
+        self.monthly_routines: list[dict] = []
         self.monthly_exceptions: list[dict] = []
 
         self.scale_input = QComboBox()
@@ -565,6 +609,7 @@ class GanttView(QWidget):
             self.monthly_events = list_events_between(
                 view_start.isoformat(), view_end.isoformat()
             )
+            self.monthly_routines = list_routine_event_rules()
             self.monthly_exceptions = [
                 exception
                 for exception in list_schedule_exceptions()
@@ -573,6 +618,7 @@ class GanttView(QWidget):
             ]
         else:
             self.monthly_events = []
+            self.monthly_routines = []
             self.monthly_exceptions = []
         visible_allocation_ids = {
             int(allocation["id"]) for allocation in self.daily_allocations
@@ -603,10 +649,9 @@ class GanttView(QWidget):
             self.table.hide()
             self._render_month_calendar(view_start, view_end)
             self.hint_label.setText(
-                "週単位・月単位タスクを1タスク1段の色付きバーで表示し、"
-                "工程名はバー内へ直接記載します。工程名をクリックすると編集できます。"
-                "カレンダー内のオレンジ点はB予定、赤い点は例外日です。"
-                "点にカーソルを合わせると時間帯と内容を確認できます。"
+                "週・月単位タスクを1段ずつ色付きバーで表示し、工程名のクリックで編集できます。"
+                "オレンジ点はB予定、青い点は毎週C予定、赤い点は例外日です。"
+                "点にカーソルを合わせると詳細を確認できます。"
             )
         else:
             self.month_calendar.hide()
@@ -851,6 +896,7 @@ class GanttView(QWidget):
                         current,
                         self.monthly_events,
                         self.monthly_exceptions,
+                        self.monthly_routines,
                     )
                     if markers:
                         marker_container = QWidget()
@@ -1121,7 +1167,16 @@ class GanttView(QWidget):
 
     def _add_daily_allocation(self) -> None:
         try:
-            insert_daily_task_allocation(*self._daily_form_values())
+            values = self._daily_form_values()
+        except (ValueError, TypeError) as exc:
+            QMessageBox.warning(
+                self, "日別割当を追加できません", self._friendly_error(exc)
+            )
+            return
+        if not self._confirm_daily_fixed_overlap(values[2], values[3]):
+            return
+        try:
+            insert_daily_task_allocation(*values)
         except (ValueError, TypeError) as exc:
             QMessageBox.warning(
                 self, "日別割当を追加できません", self._friendly_error(exc)
@@ -1135,8 +1190,17 @@ class GanttView(QWidget):
         if self.selected_allocation_id is None:
             return
         try:
+            values = self._daily_form_values()
+        except (ValueError, TypeError) as exc:
+            QMessageBox.warning(
+                self, "日別割当を更新できません", self._friendly_error(exc)
+            )
+            return
+        if not self._confirm_daily_fixed_overlap(values[2], values[3]):
+            return
+        try:
             update_daily_task_allocation(
-                self.selected_allocation_id, *self._daily_form_values()
+                self.selected_allocation_id, *values
             )
         except (ValueError, TypeError) as exc:
             QMessageBox.warning(
@@ -1146,6 +1210,28 @@ class GanttView(QWidget):
         self._clear_daily_editor()
         self.refresh()
         self.daily_message_label.setText("日別Aタスク割当を更新しました。")
+
+    def _confirm_daily_fixed_overlap(self, start_time: str, end_time: str) -> bool:
+        conflicts = overlapping_daily_fixed_items(
+            self.daily_fixed_items, start_time, end_time
+        )
+        if not conflicts:
+            return True
+
+        conflict_lines = "\n".join(
+            f'・{item["kind"]}予定「{item["title"]}」 '
+            f'({item["start_time"]}～{item["end_time"]})'
+            for item in conflicts
+        )
+        answer = QMessageBox.warning(
+            self,
+            "予定との重複警告",
+            "Aタスクの時間が次の予定と重複しています。\n\n"
+            f"{conflict_lines}\n\n重複したまま保存しますか？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     def _delete_daily_allocation(self) -> None:
         if self.selected_allocation_id is None:
@@ -1175,9 +1261,6 @@ class GanttView(QWidget):
 
     @staticmethod
     def _friendly_error(exc: Exception) -> str:
-        if str(exc).startswith("daily allocation overlaps fixed-time C:"):
-            title = str(exc).split(":", 1)[1].strip()
-            return f'固定時間のCタスク「{title}」と時刻が重複しています。'
         messages = {
             "title is required": "工程名を入力してください。",
             "start_date must be on or before end_date": "開始日は終了日以前にしてください。",
